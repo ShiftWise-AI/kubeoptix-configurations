@@ -207,55 +207,9 @@ def update_operator(version, digest, directory):
     version_tuple(version)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("Invalid registry digest")
-    reference = f"{IMAGE}:{version}@{digest}"
     root = Path(directory).resolve()
-    branch = f"fix/configurations-{version}"
-    run("git", "fetch", "origin", "main", cwd=root)
-    remote_branches = run("git", "ls-remote", "--heads", "origin", branch, cwd=root)
-    if remote_branches:
-        run("git", "fetch", "origin", branch, cwd=root)
-        run("git", "checkout", "--detach", "FETCH_HEAD", cwd=root)
-        changed_from_main = run("git", "diff", "--name-only", "origin/main...HEAD", cwd=root).splitlines()
-        if changed_from_main not in ([], ["internal/operands/settings.go"]):
-            raise ValueError("Unexpected files in the bot-owned Operator update branch")
-    path = root / "internal/operands/settings.go"
-    before = path.read_text(encoding="utf-8")
-    after = operator_image(before, reference)
-    if after != before:
-        path.write_text(after, encoding="utf-8")
-        run("gofmt", "-w", str(path), cwd=root)
-    probe = root / "internal/operands/ci_release_test.go"
-    if probe.exists():
-        raise ValueError("Refusing to overwrite an existing Operator test")
-    probe.write_text(
-        'package operands\nimport "testing"\n'
-        'func TestCIReleaseImage(t *testing.T) {\n'
-        f'if got := FromCR(newShiftWise()).ConfigurationsImage; got != "{reference}" {{\n'
-        't.Fatalf("unexpected Configurations image: %s", got)\n}\n}\n',
-        encoding="utf-8",
-    )
-    try:
-        run("go", "test", "./internal/operands", cwd=root)
-    finally:
-        probe.unlink()
-    changed = run("git", "diff", "--name-only", cwd=root).splitlines()
-    if changed not in ([], ["internal/operands/settings.go"]):
-        raise ValueError("Unexpected Operator changes")
-    if changed:
-        run("git", "checkout", "-B", branch, cwd=root)
-        run("git", "add", "internal/operands/settings.go", cwd=root)
-        run("git", "commit", "-m", f"fix: pin Configurations to {version}", cwd=root)
-        run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=root)
-    existing = api(f"repos/{OPERATOR}/pulls?state=open&head=ShiftWise-AI:{branch}&base=main")
-    if not changed and not existing and not remote_branches:
-        return
-    if not existing:
-        api(f"repos/{OPERATOR}/pulls", "POST", {
-            "title": f"fix: update Configurations to {version}",
-            "head": branch,
-            "base": "main",
-            "body": f"Published and verified image: `{reference}`.\n\nOnly the Configurations image changes; Operator and other component versions remain unchanged.",
-        })
+    run("python3", "hack/update-components.py", "--component", "configurations",
+        "--version", version, "--digest", digest, cwd=root)
 
 
 def main():

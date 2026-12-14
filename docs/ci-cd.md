@@ -1,34 +1,30 @@
 # CI/CD: kubeoptix-configurations
 
-Este documento descreve os passos administrativos necessários para habilitar a publicação do workflow em `.github/workflows/ci-release.yml`. O workflow valida PRs, testa Java 25 com PostgreSQL efêmero, escaneia fontes e imagem, publica no Quay e propõe uma atualização pinada por digest no Operator. Ele não implanta no OpenShift.
+O workflow [.github/workflows/ci-release.yml](../.github/workflows/ci-release.yml) valida PRs, testa Java 25 com PostgreSQL efêmero, escaneia fontes e imagem, publica no Quay e contribui para um PR compartilhado de pins no Operator. Não implanta diretamente no OpenShift.
 
-## Estado remoto verificado
+## Fluxo
 
-- GitHub Actions está habilitado e permite actions de terceiros.
-- `main` e `develop` exigem os checks `check-flow` e `ci-required` e exigem branches atualizadas.
-- As permissões padrão do `GITHUB_TOKEN` são somente leitura; o workflow também declara permissões por job. O token não pode aprovar PRs.
-- `main` e `develop` ainda não exigem aprovação nem revisão de CODEOWNER.
-- O ambiente `quay-release` está restrito a `main`; `pedroarraes`, owner da organização, pode aprovar ou rejeitar deployments. Autoaprovação está habilitada para esse reviewer e não há bypass administrativo automático.
-- `QUAY_USERNAME` e `QUAY_PASSWORD` são secrets organizacionais e foram confirmados no log do Actions como disponíveis. `OPERATOR_TOKEN` está cadastrado como secret do ambiente `quay-release`.
-- O ruleset `Protect version tags` está ativo em `v*` e impede atualização ou exclusão. A criação de novas tags permanece disponível ao workflow de release.
-- Não foi encontrado CODEOWNERS remoto; regras de revisão CODEOWNER continuam pendentes de adicionar o arquivo com os responsáveis corretos.
+1. Abra um PR local `feature/*` ou `fix/*` para `develop`; promova `develop` para `main` por outro PR. `fix/*` também pode ir direto a `main`.
+2. PRs exigem `check-flow` e `ci-required`, com branch atualizada. O CI executa actionlint, testes da automação, Maven com PostgreSQL, Trivy e build/scan da imagem de validação com execução não-root.
+3. O merge em `main` repete a validação de fonte e testes, mas pula o build redundante da imagem de validação. A release, serializada, reserva uma tag SemVer e um commit filho contendo apenas a versão Maven/OpenAPI; testa, constrói ou reutiliza e escaneia a imagem efetiva antes de publicar.
+4. O ambiente `quay-release` fica restrito a `main`, sem aprovação humana adicional. A publicação confirma o digest remoto e mantém tags de versão e `sha-<merge>`.
+5. Somente a fonte que ainda é a ponta de `main`, com a maior versão reservada, atualiza `latest` e chama `hack/update-components.py` do checkout do Operator.
+6. O updater agrupa os seis serviços no PR `fix/components` → `main`, editando somente os pins em `internal/operands/settings.go`. Preserva outras imagens e mudanças da base, testa todos os pins e repete escritas concorrentes sem force-push, sem regredir versões nem aceitar digests diferentes para a mesma versão.
+7. O PR do Operator também exige checks e branch atualizada. O bot não aprova nem mescla. Após o merge manual, o Operator publica suas imagens, bundle e catálogo; uma assinatura OLM automática pode consumir a atualização de `stable`.
 
-## Configuração antes do primeiro merge em main
+Em `develop` e `main`, `pedroarraes` revisa e faz o merge manual dos PRs, inclusive os próprios. Não há aprovação separada, e os checks continuam obrigatórios, sem bypass.
 
-1. Verifique periodicamente a aprovação do ambiente `quay-release`, hoje atribuída a `pedroarraes`, e mantenha o deployment limitado a `main`.
-2. Confirme que os secrets organizacionais do Quay continuam disponíveis a este repositório e que `OPERATOR_TOKEN` não expirou. O token deve limitar-se ao repositório `ShiftWise-AI/kubeoptix-operator`, com `Contents: read/write` e `Pull requests: read/write`.
-3. Limite a conta robot a escrita em `parraes/kubeoptix-configurations`. No Quay, mantenha tags de versão imutáveis e confirme que o robô consegue consultar, publicar e baixar a imagem.
-4. Preserve o ruleset `Protect version tags`: ele bloqueia atualização e exclusão de `v*`, sem bloquear a criação feita pelo workflow de release.
-5. Preserve os checks obrigatórios já configurados em `main` e `develop`. Configure pelo menos uma aprovação, descarte aprovações obsoletas, exija aprovação do último push, exija revisão de CODEOWNER e mantenha a política estrita de branch atualizada. Desabilite force-push e exclusão das branches protegidas e não configure bypasses gerais.
-6. Crie `.github/CODEOWNERS` com os mantenedores atuais dos workflows e do processo de release. O arquivo ainda não existe no remoto; confirme os logins antes de adicioná-los. A regra de proteção de CODEOWNER não terá efeito sem esse arquivo.
-7. Confira que o Operator tem CI obrigatório em `main` e que o token de `OPERATOR_TOKEN` pode criar branch e PR sem contornar suas proteções. A automação só abre ou retoma `fix/configurations-<versão>`; não faz merge.
+## Habilitação e ordem de entrega
 
-## Primeiro fluxo e operação
+- **Mescle primeiro as mudanças do Operator em seu `main`.** Os serviços executam o updater desse checkout; habilitá-los antes causa falha explícita, sem fallback para PRs individuais.
+- Depois entregue as mudanças dos serviços por `feature/*` → `develop` → `main`.
+- Preserve `QUAY_USERNAME`, `QUAY_PASSWORD` e `OPERATOR_TOKEN`. O token de atualização precisa de `Contents: read/write` e `Pull requests: read/write` no Operator; não são necessárias novas permissões de Actions.
+- Mantenha PRs e checks obrigatórios, branch atualizada e tags imutáveis. Não habilite merge automático nem bypass administrativo.
+- Antes de retirar revisores do ambiente, confira execuções aguardando aprovação: a retirada pode liberá-las imediatamente. Cancele ou decida explicitamente seu destino.
+- PRs individuais existentes não são fechados nem mesclados pelo updater; reconcilie-os manualmente antes de aprovar versões antigas.
 
-1. Entregue estas alterações por um PR local `feature/*` para `develop`; os checks obrigatórios continuam chamados `check-flow` e `ci-required`.
-2. Depois do merge em `develop`, abra um PR `develop` para `main`.
-3. Após o merge em `main`, o owner decide se aprova ou rejeita o deployment no ambiente `quay-release`. A reserva cria uma tag SemVer anotada e um commit filho contendo apenas a versão do `pom.xml` e o `info-version` do OpenAPI. A versão é testada, construída e publicada com tags imutáveis, `sha-<commit>` e, se ainda for a ponta de `main`, `latest`.
-4. Revise e mescle manualmente o PR de atualização criado no Operator. A implantação continua pelo processo operacional do Operator.
-5. Para recuperar uma execução, execute `CI and Quay release` por `workflow_dispatch` em `main`, informando o SHA completo do merge original em `source`. Não remova reservas nem reutilize uma versão para outra fonte.
+## Recuperação
 
-O repositório já tem tags até `v1.0.5`; com a versão atual `1.0.0` no `pom.xml`, a primeira reserva esperada é `v1.0.6`. A criação efetiva da release depende do merge em `main`, dos secrets, da aprovação do owner e da aceitação do campo `queue: max` pelo GitHub Actions.
+Execute `CI and Quay release` por `workflow_dispatch` em `main`, informando em `source` o **SHA completo do merge original**. A execução retoma a versão reservada e pode recuperar a criação do PR após a publicação. Não apague nem mova tags e não use o SHA do commit filho de release.
+
+Uma release histórica é publicada, mas não atualiza `latest` nem contribui para o PR do Operator. Se a fila compartilhada exceder o limite de tentativas por concorrência, a execução falha explicitamente: retome a mesma fonte depois.
