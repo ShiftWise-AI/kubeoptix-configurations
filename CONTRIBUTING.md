@@ -11,12 +11,12 @@ Este repositório é um componente da plataforma KubeOptix.
 ## CI e releases
 
 - Abra PRs locais `feature/*` ou `fix/*` para `develop`; para `main`, use `develop` ou `fix/*`.
-- O check `check-flow` valida o repositório de origem e a rota do PR. O check `ci-required` exige a validação Java 25/Maven, os testes com PostgreSQL efêmero, actionlint, Trivy, build do `Containerfile`, execução não-root e scan da imagem.
+- O check `check-flow` valida o repositório de origem e a rota do PR. O check `ci-required` exige Java 25/Maven, testes com PostgreSQL efêmero, actionlint e Trivy. PRs também constroem e escaneiam a imagem de validação com execução não-root. Em `main`, esse build redundante é pulado; as verificações da imagem efetiva de release continuam obrigatórias.
 - Um merge válido em `main` inicia a release protegida no ambiente `quay-release`. O pipeline reserva uma versão SemVer de patch em um commit/tag separado, testa exatamente essa fonte e publica no Quay as referências de versão e `sha-<commit>`.
-- `latest` e a proposta de atualização de `ConfigurationsImage` no Operator só avançam para a release mais recente cuja fonte ainda é a ponta de `main`. O pipeline abre ou retoma um PR no Operator; não faz merge nem deploy no OpenShift.
+- `latest` e a atualização de `ConfigurationsImage` no Operator só avançam para a release mais recente cuja fonte ainda é a ponta de `main`. Os serviços compartilham o PR `fix/components` → `main`, preservando pins e repetindo escritas concorrentes sem force-push. O pipeline não aprova nem mescla o PR e não implanta no OpenShift.
 - Para recuperar uma execução, use `workflow_dispatch` em `main` com o SHA completo do merge original. Não apague nem mova tags de release.
 
-Antes da primeira release, configure o ambiente `quay-release`, seus revisores e os secrets exigidos conforme [o runbook de CI/CD](docs/ci-cd.md). O build e a publicação são automáticos; a aprovação do ambiente e o merge do PR no Operator continuam manuais.
+Mescle primeiro o updater compartilhado no `main` do Operator. Configure o ambiente `quay-release` restrito a `main`, sem aprovação adicional, e mantenha os secrets conforme [o runbook de CI/CD](docs/ci-cd.md). A aprovação humana fica no PR do Operator. `pedroarraes` pode aprovar PRs de outros autores em ambos os níveis, sem autoaprovação nem bypass dos checks. PRs individuais antigos não são fechados automaticamente.
 
 ## Comandos
 
