@@ -10,16 +10,16 @@ O workflow [.github/workflows/ci-release.yml](../.github/workflows/ci-release.ym
 4. O ambiente `quay-release` fica restrito a `main`, sem aprovação humana adicional. A publicação confirma o digest remoto e mantém tags de versão e `sha-<merge>`.
 5. Somente a fonte que ainda é a ponta de `main`, com a maior versão reservada, atualiza `latest` e chama `hack/update-components.py` do checkout do Operator.
 6. O updater agrupa os seis serviços no PR `fix/components` → `main`, editando somente os pins em `internal/operands/settings.go`. Preserva outras imagens e mudanças da base, testa todos os pins e repete escritas concorrentes sem force-push, sem regredir versões nem aceitar digests diferentes para a mesma versão.
-7. O PR do Operator exige checks, branch atualizada e pelo menos uma aprovação. O bot não aprova nem mescla. Após o merge, o Operator publica suas imagens, bundle e catálogo; uma assinatura OLM automática pode consumir a atualização de `stable`.
+7. O PR do Operator também exige checks e branch atualizada. O bot não aprova nem mescla. Após o merge manual, o Operator publica suas imagens, bundle e catálogo; uma assinatura OLM automática pode consumir a atualização de `stable`.
 
-`pedroarraes` pode aprovar PRs de outros autores em qualquer um desses níveis, mas não pode aprovar os próprios PRs nem ignorar checks. PRs de sua autoria precisam de outro revisor autorizado.
+Em `develop` e `main`, `pedroarraes` revisa e faz o merge manual dos PRs, inclusive os próprios. Não há aprovação separada, e os checks continuam obrigatórios, sem bypass.
 
 ## Habilitação e ordem de entrega
 
 - **Mescle primeiro as mudanças do Operator em seu `main`.** Os serviços executam o updater desse checkout; habilitá-los antes causa falha explícita, sem fallback para PRs individuais.
 - Depois entregue as mudanças dos serviços por `feature/*` → `develop` → `main`.
 - Preserve `QUAY_USERNAME`, `QUAY_PASSWORD` e `OPERATOR_TOKEN`. O token de atualização precisa de `Contents: read/write` e `Pull requests: read/write` no Operator; não são necessárias novas permissões de Actions.
-- Mantenha as proteções de branch e tags imutáveis. Não configure bypass administrativo para substituir a aprovação.
+- Mantenha PRs e checks obrigatórios, branch atualizada e tags imutáveis. Não habilite merge automático nem bypass administrativo.
 - Antes de retirar revisores do ambiente, confira execuções aguardando aprovação: a retirada pode liberá-las imediatamente. Cancele ou decida explicitamente seu destino.
 - PRs individuais existentes não são fechados nem mesclados pelo updater; reconcilie-os manualmente antes de aprovar versões antigas.
 

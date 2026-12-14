@@ -16,7 +16,7 @@ Este repositório é um componente da plataforma KubeOptix.
 - `latest` e a atualização de `ConfigurationsImage` no Operator só avançam para a release mais recente cuja fonte ainda é a ponta de `main`. Os serviços compartilham o PR `fix/components` → `main`, preservando pins e repetindo escritas concorrentes sem force-push. O pipeline não aprova nem mescla o PR e não implanta no OpenShift.
 - Para recuperar uma execução, use `workflow_dispatch` em `main` com o SHA completo do merge original. Não apague nem mova tags de release.
 
-Mescle primeiro o updater compartilhado no `main` do Operator. Configure o ambiente `quay-release` restrito a `main`, sem aprovação adicional, e mantenha os secrets conforme [o runbook de CI/CD](docs/ci-cd.md). A aprovação humana fica no PR do Operator. `pedroarraes` pode aprovar PRs de outros autores em ambos os níveis, sem autoaprovação nem bypass dos checks. PRs individuais antigos não são fechados automaticamente.
+Mescle primeiro o updater compartilhado no `main` do Operator. Configure o ambiente `quay-release` restrito a `main`, sem aprovação adicional, e mantenha os secrets conforme [o runbook de CI/CD](docs/ci-cd.md). Em `develop` e `main`, `pedroarraes` revisa e faz o merge manual dos PRs, inclusive os próprios, após os checks e com a branch atualizada. Não há aprovação separada nem bypass. PRs individuais antigos não são fechados automaticamente.
 
 ## Comandos
 
