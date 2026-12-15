@@ -19,6 +19,34 @@ POM = '''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class PipelineTests(unittest.TestCase):
+    def test_operator_update_uses_shared_updater_and_propagates_failures(self):
+        root = Path("operator").resolve()
+        digest = "sha256:" + "a" * 64
+        with patch.object(pipeline, "run") as run:
+            pipeline.update_operator("1.0.6", digest, root)
+            run.assert_called_once_with(
+                "python3", "hack/update-components.py", "--component", "configurations",
+                "--version", "1.0.6", "--digest", digest, cwd=root,
+            )
+        with patch.object(pipeline, "run", side_effect=subprocess.CalledProcessError(1, ["python3"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                pipeline.update_operator("1.0.6", digest, root)
+        with patch.object(pipeline, "run") as run:
+            with self.assertRaises(ValueError):
+                pipeline.update_operator("1.0.6", "latest", root)
+            run.assert_not_called()
+
+    def test_validation_builds_are_pr_only_but_release_is_scanned(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci-release.yml").read_text()
+        validation, release_job = workflow.split("\n  release:", 1)
+        for name in ("Build validation image", "Require non-root runtime", "Scan validation image"):
+            self.assertIn(
+                f"- name: {name}\n        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+                validation,
+            )
+        self.assertIn("Scan exact release image", release_job)
+        self.assertIn("steps.published.outputs.current == 'true'", release_job)
+
     def test_workflow_contract_and_queue_configuration(self):
         root = Path(__file__).resolve().parents[1]
         release = (root / ".github/workflows/ci-release.yml").read_text()
@@ -81,61 +109,6 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(pipeline.operator_image(result, reference), result)
         with self.assertRaises(ValueError):
             pipeline.operator_image("unexpected contract", reference)
-
-    def test_operator_update_recovers_when_branch_exists_without_pr(self):
-        reference = pipeline.IMAGE + ":1.0.6@sha256:" + "a" * 64
-        with tempfile.TemporaryDirectory() as directory:
-            settings = Path(directory) / "internal/operands/settings.go"
-            settings.parent.mkdir(parents=True)
-            settings.write_text(f'ConfigurationsImage: "{reference}",\n', encoding="utf-8")
-
-            def fake_run(*args, cwd=None):
-                if args[:3] == ("git", "ls-remote", "--heads"):
-                    return "abc123 refs/heads/fix/configurations-1.0.6"
-                if args[:3] == ("git", "diff", "--name-only") and len(args) > 3:
-                    return "internal/operands/settings.go"
-                if args == ("git", "diff", "--name-only"):
-                    return ""
-                if args[:2] == ("git", "diff"):
-                    return ""
-                return ""
-
-            with patch.object(pipeline, "run", side_effect=fake_run), patch.object(
-                pipeline, "api", side_effect=[[], {}]
-            ) as api:
-                pipeline.update_operator("1.0.6", "sha256:" + "a" * 64, directory)
-
-        self.assertEqual(api.call_count, 2)
-        self.assertEqual(api.call_args_list[1].args[1], "POST")
-
-    def test_operator_update_creates_branch_and_pr_for_first_release(self):
-        reference = pipeline.IMAGE + ":1.0.6@sha256:" + "b" * 64
-        with tempfile.TemporaryDirectory() as directory:
-            settings = Path(directory) / "internal/operands/settings.go"
-            settings.parent.mkdir(parents=True)
-            settings.write_text(
-                'ConfigurationsImage: constants.ConfigurationsRegistry + "/" + constants.ConfigurationsName + ":" + constants.ImageTag,\n',
-                encoding="utf-8",
-            )
-
-            def fake_run(*args, cwd=None):
-                if args[:3] == ("git", "diff", "--name-only") and len(args) > 3:
-                    return ""
-                if args == ("git", "diff", "--name-only"):
-                    return "internal/operands/settings.go"
-                if args[:3] == ("git", "ls-remote", "--heads"):
-                    return ""
-                return ""
-
-            with patch.object(pipeline, "run", side_effect=fake_run) as run, patch.object(
-                pipeline, "api", side_effect=[[], {}]
-            ) as api:
-                pipeline.update_operator("1.0.6", "sha256:" + "b" * 64, directory)
-
-        calls = [call.args for call in run.call_args_list]
-        self.assertIn(("git", "push", "origin", "HEAD:refs/heads/fix/configurations-1.0.6"), calls)
-        self.assertEqual(api.call_count, 2)
-        self.assertEqual(api.call_args_list[1].args[1], "POST")
 
     def test_release_reservation_survives_a_fresh_checkout(self):
         previous = Path.cwd()
