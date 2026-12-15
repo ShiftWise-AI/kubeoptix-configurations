@@ -9,14 +9,14 @@ O workflow [.github/workflows/ci-release.yml](../.github/workflows/ci-release.ym
 3. O merge em `main` repete a validação de fonte e testes, mas pula o build redundante da imagem de validação. A release, serializada, reserva uma tag SemVer e um commit filho contendo apenas a versão Maven/OpenAPI; testa, constrói ou reutiliza e escaneia a imagem efetiva antes de publicar.
 4. O ambiente `quay-release` fica restrito a `main`, sem aprovação humana adicional. A publicação confirma o digest remoto e mantém tags de versão e `sha-<merge>`.
 5. Somente a fonte que ainda é a ponta de `main`, com a maior versão reservada, atualiza `latest` e chama `hack/update-components.py` do checkout do Operator.
-6. O updater agrupa os seis serviços no PR `fix/components` → `main`, editando somente os pins em `internal/operands/settings.go`. Preserva outras imagens e mudanças da base, testa todos os pins e repete escritas concorrentes sem force-push, sem regredir versões nem aceitar digests diferentes para a mesma versão.
-7. O PR do Operator também exige checks e branch atualizada. O bot não aprova nem mescla. Após o merge manual, o Operator publica suas imagens, bundle e catálogo; uma assinatura OLM automática pode consumir a atualização de `stable`.
+6. O updater agrupa os seis serviços no PR `feature/components` → `develop` do Operator, editando somente os pins em `internal/operands/settings.go`. Preserva outras imagens e mudanças da base, testa todos os pins e repete escritas concorrentes sem force-push, sem regredir versões nem aceitar digests diferentes para a mesma versão.
+7. O PR para `develop` do Operator exige checks e branch atualizada. O bot não aprova nem mescla. Após a integração, abra manualmente um PR `develop` → `main` do Operator; depois do merge, o Operator publica suas imagens, bundle e catálogo. Uma assinatura OLM automática pode consumir a atualização de `stable`.
 
 Em `develop` e `main`, `pedroarraes` revisa e faz o merge manual dos PRs, inclusive os próprios. Não há aprovação separada, e os checks continuam obrigatórios, sem bypass.
 
 ## Habilitação e ordem de entrega
 
-- **Mescle primeiro as mudanças do Operator em seu `main`.** Os serviços executam o updater desse checkout; habilitá-los antes causa falha explícita, sem fallback para PRs individuais.
+- **Mescle primeiro as mudanças do updater no `develop` do Operator.** Os serviços executam o updater desse checkout; habilitá-los antes causa falha explícita, sem fallback para PRs individuais. A promoção de `develop` para `main` continua sendo um PR manual separado.
 - Depois entregue as mudanças dos serviços por `feature/*` → `develop` → `main`.
 - Preserve `QUAY_USERNAME`, `QUAY_PASSWORD` e `OPERATOR_TOKEN`. O token de atualização precisa de `Contents: read/write` e `Pull requests: read/write` no Operator; não são necessárias novas permissões de Actions.
 - Mantenha PRs e checks obrigatórios, branch atualizada e tags imutáveis. Não habilite merge automático nem bypass administrativo.
