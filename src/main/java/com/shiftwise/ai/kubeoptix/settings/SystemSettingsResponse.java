@@ -18,6 +18,11 @@ public record SystemSettingsResponse(
         String llmApiKey,
     @Schema(description = "External LLM provider model name.", example = "llama-3.3-70b")
         String llmModel,
+    @Schema(description = "Active external LLM provider. LEGACY identifies records awaiting provider selection.",
+            example = "openai")
+        LlmProvider llmProvider,
+    @Schema(description = "Masked credential status for the active provider.")
+        LlmCredentialStatus llmCredential,
     @Schema(description = "Settings activation status.", example = "active")
         SettingsStatus status,
     @Schema(description = "Default extraction method.", example = "llm")
@@ -28,16 +33,37 @@ public record SystemSettingsResponse(
         LocalDateTime createdAt) {
 
     public static SystemSettingsResponse from(SystemSettings settings) {
+        LlmProvider provider = settings.llmProvider == null ? LlmProvider.LEGACY : settings.llmProvider;
         return new SystemSettingsResponse(
                 settings.id,
                 settings.language,
-                settings.cursorApiKey,
+                settings.cursorApiKey == null || settings.cursorApiKey.isBlank()
+                        ? null
+                        : "****",
                 settings.cursorModel,
-                settings.llmApiKey,
+                null,
                 settings.llmModel,
+                provider,
+                LlmCredentialStatus.from(settings.llmApiKey),
                 settings.status,
                 settings.defaultExtractionMethod,
                 settings.logo != null && settings.logo.length > 0,
                 settings.createdAt);
+    }
+
+    public SystemSettingsResponse(
+            UUID id,
+            String language,
+            String cursorApiKey,
+            String cursorModel,
+            String llmApiKey,
+            String llmModel,
+            SettingsStatus status,
+            ExtractionMethod defaultExtractionMethod,
+            boolean hasLogo,
+            LocalDateTime createdAt) {
+        this(id, language, cursorApiKey == null || cursorApiKey.isBlank() ? null : "****",
+                cursorModel, null, llmModel, LlmProvider.LEGACY,
+                LlmCredentialStatus.from(llmApiKey), status, defaultExtractionMethod, hasLogo, createdAt);
     }
 }

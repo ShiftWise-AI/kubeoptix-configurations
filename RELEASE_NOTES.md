@@ -2,5 +2,18 @@
 
 ## Unreleased
 
-Record user-facing changes for the next release here under the relevant
-`Added`, `Changed`, `Fixed`, or `Security` category.
+### Added
+
+- Added provider-aware system settings for OpenAI, Google Gemini, Anthropic, and xAI/Grok.
+- Added provider catalog metadata and an explicit active provider/model contract.
+- Added a controlled Analyzer runtime endpoint for retrieving the active provider credential.
+
+### Changed
+
+- General and public settings responses now expose credential metadata instead of raw API keys.
+- Legacy `llmApiKey` and `llmModel` settings remain readable during migration and are identified as legacy until an explicit provider is selected.
+- Credential updates support explicit set, rotate, and clear actions without letting unrelated PATCH operations overwrite credentials.
+
+### Security
+
+- Masked credential status replaces raw provider credentials in settings responses.

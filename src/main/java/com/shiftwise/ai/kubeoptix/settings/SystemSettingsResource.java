@@ -19,14 +19,23 @@ import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.util.List;
+
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import jakarta.inject.Inject;
 
 @Path("/system-settings")
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "System Settings", description = "Manage the single system settings record.")
 public class SystemSettingsResource {
+
+    @Inject
+    @ConfigProperty(name = "kubeoptix.internal.runtime-token", defaultValue = "disabled")
+    String runtimeToken;
 
     @PUT
     @Transactional
@@ -135,6 +144,39 @@ public class SystemSettingsResource {
         return Response.noContent().build();
     }
 
+    @GET
+    @Path("/llm/providers")
+    @Operation(summary = "List supported LLM provider contracts",
+            description = "Lists providers and manual model-ID support. Catalog entries do not prove account access.")
+    public List<LlmProviderCatalog> providers() {
+        return LlmProviderCatalog.all();
+    }
+
+    @GET
+    @Path("/llm/providers/{provider}")
+    @Operation(summary = "Get one LLM provider contract")
+    @APIResponse(responseCode = "400", description = "Unknown provider.")
+    public LlmProviderCatalog provider(@jakarta.ws.rs.PathParam("provider") String provider) {
+        try {
+            return LlmProviderCatalog.forProvider(LlmProvider.fromValue(provider));
+        } catch (IllegalArgumentException exception) {
+            throw new BadRequestException(exception.getMessage());
+        }
+    }
+
+    @GET
+    @Path("/runtime/llm")
+    @Operation(summary = "Get the active LLM credential for the Analyzer",
+            description = "Internal runtime endpoint. Requires X-KubeOptix-Internal-Token when kubeoptix.internal.runtime-token is configured.")
+    public SystemSettingsRuntimeResponse runtimeCredential(
+            @HeaderParam("X-KubeOptix-Internal-Token") String suppliedToken) {
+        if (runtimeToken != null && !runtimeToken.isBlank() && !"disabled".equalsIgnoreCase(runtimeToken)
+                && (suppliedToken == null || !runtimeToken.equals(suppliedToken))) {
+            throw new jakarta.ws.rs.ForbiddenException("Invalid internal runtime token");
+        }
+        return SystemSettingsRuntimeResponse.from(requiredSettings());
+    }
+
     // The content type is derived from the file signature so no extra column is needed.
     private static String detectImageMediaType(byte[] content) {
         if (content.length >= 8 && (content[0] & 0xFF) == 0x89 && content[1] == 'P' && content[2] == 'N'
@@ -171,8 +213,7 @@ public class SystemSettingsResource {
         settings.language = request.language() == null ? Language.DEFAULT : validateLanguage(request.language());
         settings.cursorApiKey = request.cursorApiKey();
         settings.cursorModel = request.cursorModel();
-        settings.llmApiKey = request.llmApiKey();
-        settings.llmModel = request.llmModel();
+        applyLlm(request, settings);
         settings.status = request.status() == null ? SettingsStatus.ACTIVE : request.status();
         settings.defaultExtractionMethod = request.defaultExtractionMethod() == null ? ExtractionMethod.ML
                 : request.defaultExtractionMethod();
@@ -188,18 +229,63 @@ public class SystemSettingsResource {
         if (request.cursorModel() != null) {
             settings.cursorModel = request.cursorModel();
         }
-        if (request.llmApiKey() != null) {
-            settings.llmApiKey = request.llmApiKey();
-        }
-        if (request.llmModel() != null) {
-            settings.llmModel = request.llmModel();
-        }
+        mergeLlm(request, settings);
         if (request.status() != null) {
             settings.status = request.status();
         }
         if (request.defaultExtractionMethod() != null) {
             settings.defaultExtractionMethod = request.defaultExtractionMethod();
         }
+    }
+
+    private static void applyLlm(SystemSettingsRequest request, SystemSettings settings) {
+        if (request.llmProvider() != null) {
+            settings.llmProvider = request.llmProvider();
+        }
+        if (request.llmModel() != null) {
+            settings.llmModel = validateModel(request.llmModel());
+        }
+        applyCredential(request, settings);
+    }
+
+    private static void mergeLlm(SystemSettingsRequest request, SystemSettings settings) {
+        if (request.llmProvider() != null) {
+            settings.llmProvider = request.llmProvider();
+        }
+        if (request.llmModel() != null) {
+            settings.llmModel = validateModel(request.llmModel());
+        }
+        applyCredential(request, settings);
+    }
+
+    private static void applyCredential(SystemSettingsRequest request, SystemSettings settings) {
+        LlmCredentialAction action = request.llmCredentialAction();
+        if (action == LlmCredentialAction.CLEAR) {
+            settings.llmApiKey = null;
+            return;
+        }
+        if (action == LlmCredentialAction.SET || action == LlmCredentialAction.ROTATE) {
+            if (request.llmApiKey() == null || request.llmApiKey().isBlank()) {
+                throw new BadRequestException("llmApiKey must not be blank when the credential action is "
+                        + action.value());
+            }
+            settings.llmApiKey = request.llmApiKey();
+            return;
+        }
+        if (request.llmApiKey() != null) {
+            if (request.llmApiKey().isBlank()) {
+                settings.llmApiKey = null;
+                return;
+            }
+            settings.llmApiKey = request.llmApiKey();
+        }
+    }
+
+    private static String validateModel(String model) {
+        if (model.isBlank()) {
+            throw new BadRequestException("llmModel must not be blank");
+        }
+        return model.trim();
     }
 
     private static String validateLanguage(String language) {
