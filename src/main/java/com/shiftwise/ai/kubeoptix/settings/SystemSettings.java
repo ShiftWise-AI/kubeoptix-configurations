@@ -37,6 +37,10 @@ public class SystemSettings extends PanacheEntityBase {
     @Column(name = "llm_model")
     public String llmModel;
 
+    @Column(name = "llm_provider")
+    @Convert(converter = LlmProviderConverter.class)
+    public LlmProvider llmProvider;
+
     @Column(name = "status")
     public SettingsStatus status = SettingsStatus.ACTIVE;
 

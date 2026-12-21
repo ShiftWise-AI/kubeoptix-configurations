@@ -139,7 +139,7 @@ curl --fail http://localhost:8000/q/health/ready
 
 | Resource | Endpoints | Purpose |
 | :--- | :--- | :--- |
-| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo` | Read/update global settings, status, and logo |
+| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, status, logo, and the controlled runtime credential |
 | Documents | `/documents`, `/documents/{documentName}` | Manage report document metadata |
 | Versions | `/versions`, `/versions/{id}` | Manage Markdown report versions |
 | Authors | `/authors`, `/authors/{id}` | Manage author records |
@@ -154,6 +154,37 @@ The `/costumers-list` path retains the spelling used by the current API implemen
 ```bash
 curl --fail http://localhost:8000/system-settings
 ```
+
+### Multi-provider LLM settings
+
+The settings record has one active provider: `openai`, `gemini`, `anthropic`, or `xai`.
+The provider and model are returned as metadata; API credentials are never returned as raw values.
+`llmCredential.configured` and `llmCredential.masked` describe credential state, and a separate
+legacy `llmApiKey` field remains in update payloads for migration compatibility but is absent from responses.
+
+Create or replace a credential explicitly:
+
+```bash
+curl --fail -X PATCH http://localhost:8000/system-settings \
+  -H 'Content-Type: application/json' \
+  -d '{"llmProvider":"openai","llmModel":"gpt-4.1","llmCredentialAction":"set","llmApiKey":"secret"}'
+```
+
+Clear or rotate credentials with `llmCredentialAction: "clear"` or `"rotate"`.
+For `set` and `rotate`, `llmApiKey` is required and cannot be blank.
+An unrelated PATCH or a provider/model-only update never overwrites the existing credential.
+
+Provider catalog discovery is available at `GET /system-settings/llm/providers`.
+The catalog is informational and does not verify account access. Any nonblank provider-specific
+model ID is accepted as a manual model ID.
+
+Legacy records are detected at runtime while `llmProvider` is null:
+they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use
+OpenAI or any other provider. Select an explicit provider and model to complete migration.
+
+Set `KUBEOPTIX_INTERNAL_RUNTIME_TOKEN` and pass `X-KubeOptix-Internal-Token` when Analyzer
+calls `GET /system-settings/runtime/llm`. This endpoint is the only runtime credential path;
+do not return or log its response outside the Analyzer process.
 
 ## Development & Testing
 
