@@ -84,9 +84,7 @@ public class LlmModelDiscoveryService {
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502,
-                        "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
-                                + " during model discovery.");
+                throw new LlmModelDiscoveryException(502, providerError(provider, response));
             }
             if (response.body() == null || response.body().isBlank()) {
                 return List.of();
@@ -105,6 +103,23 @@ public class LlmModelDiscoveryService {
         } catch (IOException exception) {
             throw new LlmModelDiscoveryException(502, "Unable to connect to the LLM provider.", exception);
         }
+    }
+
+    private String providerError(LlmProvider provider, HttpResponse<String> response) {
+        String message = "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
+                + " during model discovery.";
+        if (provider == LlmProvider.XAI && response.statusCode() == 400 && response.body() != null) {
+            try {
+                JsonNode error = objectMapper.readTree(response.body());
+                if (error != null && "Incorrect API key provided. You can obtain an API key from https://console.x.ai."
+                        .equals(error.path("error").asText())) {
+                    return message + " The xAI API key was rejected; check or replace it in the xAI console.";
+                }
+            } catch (IOException exception) {
+                return message;
+            }
+        }
+        return message;
     }
 
     private HttpRequest bearerRequest(String url, String credential) {

@@ -189,7 +189,8 @@ curl --fail -X POST http://localhost:8000/system-settings/llm/models \
 The request returns a JSON array of model IDs. `credential` is optional when the matching
 provider credential is already stored in system settings.
 If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
-without exposing its response body or the credential.
+without exposing its response body or the credential. For the recognized xAI invalid-key error,
+the response also indicates that the API key was rejected.
 
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use

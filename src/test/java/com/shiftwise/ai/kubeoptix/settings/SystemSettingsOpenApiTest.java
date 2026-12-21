@@ -29,8 +29,12 @@ class SystemSettingsOpenApiTest {
             try {
                 server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
                 server.createContext("/models", exchange -> {
-                    boolean success = "Bearer success-key".equals(exchange.getRequestHeaders().getFirst("Authorization"));
-                    byte[] body = (success ? "{\"data\":[{\"id\":\"grok-test\"}]}" : "{\"error\":\"private\"}")
+                    String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+                    boolean success = "Bearer success-key".equals(authorization);
+                    String error = "Bearer rejected-key".equals(authorization)
+                            ? "{\"error\":\"Incorrect API key provided. You can obtain an API key from https://console.x.ai.\"}"
+                            : "{\"error\":\"private\"}";
+                    byte[] body = (success ? "{\"data\":[{\"id\":\"grok-test\"}]}" : error)
                             .getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(success ? 200 : 400, body.length);
                     exchange.getResponseBody().write(body);
@@ -93,5 +97,12 @@ class SystemSettingsOpenApiTest {
                 .body("error", containsString("xai returned HTTP 400"))
                 .body("error", not(containsString("invalid-key")))
                 .body("error", not(containsString("private")));
+
+        given().contentType("application/json")
+                .body("{\"provider\":\"xai\",\"credential\":\"rejected-key\"}")
+                .when().post("/system-settings/llm/models")
+                .then().statusCode(502).contentType("application/json")
+                .body("error", containsString("xAI API key was rejected"))
+                .body("error", not(containsString("rejected-key")));
     }
 }
