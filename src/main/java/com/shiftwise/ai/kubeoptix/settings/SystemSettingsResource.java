@@ -21,10 +21,10 @@ import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.HeaderParam;
-import jakarta.ws.rs.ServerErrorException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.List;
+import java.util.Map;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import jakarta.inject.Inject;
@@ -179,9 +179,10 @@ public class SystemSettingsResource {
             schema = @Schema(type = SchemaType.ARRAY, implementation = String.class)))
     @APIResponse(responseCode = "400", description = "Invalid provider or missing credential.")
     @APIResponse(responseCode = "502", description = "The provider discovery request failed.")
-    public List<String> discoverLlmModels(LlmModelDiscoveryRequest request) {
+    public Response discoverLlmModels(LlmModelDiscoveryRequest request) {
         if (request == null || request.provider() == null) {
-            throw new BadRequestException("provider must be provided");
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "provider must be provided")).build();
         }
 
         String credential = request.credential();
@@ -194,12 +195,10 @@ public class SystemSettingsResource {
         }
 
         try {
-            return llmModelDiscoveryService.discover(request.provider(), credential);
+            return Response.ok(llmModelDiscoveryService.discover(request.provider(), credential)).build();
         } catch (LlmModelDiscoveryException exception) {
-            if (exception.statusCode() == 400) {
-                throw new BadRequestException(exception.getMessage());
-            }
-            throw new ServerErrorException(exception.statusCode(), exception);
+            return Response.status(exception.statusCode())
+                    .entity(Map.of("error", exception.getMessage())).build();
         }
     }
 

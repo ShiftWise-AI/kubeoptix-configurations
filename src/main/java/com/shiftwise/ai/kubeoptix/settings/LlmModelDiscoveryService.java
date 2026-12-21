@@ -6,6 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -56,42 +57,53 @@ public class LlmModelDiscoveryService {
             throw new LlmModelDiscoveryException(400, "credential must be provided or configured");
         }
 
-        HttpRequest request = switch (provider) {
-            case OPENAI -> bearerRequest(openAiModelsUrl, credential);
-            case GEMINI -> HttpRequest.newBuilder()
-                    .uri(URI.create(geminiModelsUrl + separator(geminiModelsUrl)
-                            + "key=" + URLEncoder.encode(credential, StandardCharsets.UTF_8)))
-                    .timeout(Duration.ofSeconds(20))
-                    .GET()
-                    .build();
-            case ANTHROPIC -> HttpRequest.newBuilder()
-                    .uri(URI.create(anthropicModelsUrl))
-                    .timeout(Duration.ofSeconds(20))
-                    .header("x-api-key", credential)
-                    .header("anthropic-version", "2023-06-01")
-                    .GET()
-                    .build();
-            case XAI -> bearerRequest(xAiModelsUrl, credential);
-            case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
-        };
+        HttpRequest request;
+        try {
+            request = switch (provider) {
+                case OPENAI -> bearerRequest(openAiModelsUrl, credential);
+                case GEMINI -> HttpRequest.newBuilder()
+                        .uri(URI.create(geminiModelsUrl + separator(geminiModelsUrl)
+                                + "key=" + URLEncoder.encode(credential, StandardCharsets.UTF_8)))
+                        .timeout(Duration.ofSeconds(20))
+                        .GET()
+                        .build();
+                case ANTHROPIC -> HttpRequest.newBuilder()
+                        .uri(URI.create(anthropicModelsUrl))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("x-api-key", credential)
+                        .header("anthropic-version", "2023-06-01")
+                        .GET()
+                        .build();
+                case XAI -> bearerRequest(xAiModelsUrl, credential);
+                case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
+            };
+        } catch (IllegalArgumentException exception) {
+            throw new LlmModelDiscoveryException(400, "Invalid provider credential or service configuration");
+        }
 
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new LlmModelDiscoveryException(502,
-                        "LLM provider model discovery failed with status " + response.statusCode());
+                        "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
+                                + " during model discovery.");
             }
             if (response.body() == null || response.body().isBlank()) {
                 return List.of();
             }
-            return parseModels(response.body(), provider);
+            try {
+                return parseModels(response.body(), provider);
+            } catch (IOException exception) {
+                throw new LlmModelDiscoveryException(502, "LLM provider returned an invalid model response.",
+                        exception);
+            }
         } catch (LlmModelDiscoveryException exception) {
             throw exception;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new LlmModelDiscoveryException(502, "LLM provider model discovery was interrupted", exception);
-        } catch (Exception exception) {
-            throw new LlmModelDiscoveryException(502, "Unable to discover LLM models", exception);
+        } catch (IOException exception) {
+            throw new LlmModelDiscoveryException(502, "Unable to connect to the LLM provider.", exception);
         }
     }
 
@@ -108,10 +120,10 @@ public class LlmModelDiscoveryService {
         return url.contains("?") ? "&" : "?";
     }
 
-    List<String> parseModels(String body, LlmProvider provider) throws Exception {
+    List<String> parseModels(String body, LlmProvider provider) throws IOException {
         JsonNode root = objectMapper.readTree(body);
         if (root == null || root.isNull()) {
-            return List.of();
+            throw new IOException("Invalid model response");
         }
 
         Set<String> models = new LinkedHashSet<>();
@@ -120,7 +132,7 @@ public class LlmModelDiscoveryService {
                 : root.has("models") ? root.get("models")
                 : null;
         if (array == null || !array.isArray()) {
-            return List.of();
+            throw new IOException("Invalid model response");
         }
 
         for (JsonNode item : array) {
