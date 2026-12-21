@@ -68,7 +68,8 @@ class SystemSettingsOpenApiTest {
                 .body(containsString("/system-settings/llm/models"))
                 .body(containsString("Discover available LLM models"))
                 .body(containsString("/system-settings/runtime/llm"))
-                .body(containsString("Settings payload"));
+                .body(containsString("Settings payload"))
+                .body(containsString("azure_openai"));
     }
 
     @Test

@@ -9,7 +9,7 @@ public record LlmProviderCatalog(
         LlmProvider provider,
         @Schema(description = "Whether the service currently provides catalog discovery.")
         boolean discoveryAvailable,
-        @Schema(description = "Whether an explicit model ID is accepted.")
+        @Schema(description = "Whether an explicit model ID or deployment name is accepted.")
         boolean manualModelAllowed,
         @Schema(description = "Starter model IDs, not an account-access or entitlement check.")
         List<String> examples) {
@@ -24,6 +24,7 @@ public record LlmProviderCatalog(
                     List.of("claude-sonnet-4-20250514"));
             case XAI -> new LlmProviderCatalog(provider, true, true,
                     List.of("grok-3", "grok-3-mini"));
+            case AZURE_OPENAI -> new LlmProviderCatalog(provider, false, true, List.of());
             case LEGACY -> new LlmProviderCatalog(provider, false, true, List.of());
         };
     }
@@ -33,6 +34,7 @@ public record LlmProviderCatalog(
                 forProvider(LlmProvider.OPENAI),
                 forProvider(LlmProvider.GEMINI),
                 forProvider(LlmProvider.ANTHROPIC),
-                forProvider(LlmProvider.XAI));
+                forProvider(LlmProvider.XAI),
+                forProvider(LlmProvider.AZURE_OPENAI));
     }
 }

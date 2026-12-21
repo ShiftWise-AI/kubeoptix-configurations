@@ -17,8 +17,11 @@ public record SystemSettingsRequest(
         String llmApiKey,
         @Schema(description = "External LLM provider model name.", example = "llama-3.3-70b")
         String llmModel,
+        @Schema(description = "External LLM provider API base URL. Required for Azure OpenAI.",
+                example = "https://resource-name.openai.azure.com")
+        String llmBaseUrl,
         @Schema(description = "Active external LLM provider.", example = "openai",
-                enumeration = { "openai", "gemini", "anthropic", "xai" })
+                enumeration = { "openai", "gemini", "anthropic", "xai", "azure_openai" })
         @JsonAlias({ "provider", "activeProvider", "activeLlmProvider" })
         LlmProvider llmProvider,
         @Schema(description = "Credential mutation action. SET/ROTATE require llmApiKey; CLEAR removes it.",
@@ -38,7 +41,7 @@ public record SystemSettingsRequest(
             String llmModel,
             SettingsStatus status,
             ExtractionMethod defaultExtractionMethod) {
-        this(language, cursorApiKey, cursorModel, llmApiKey, llmModel, null, null, status,
+        this(language, cursorApiKey, cursorModel, llmApiKey, llmModel, null, null, null, status,
                 defaultExtractionMethod);
     }
 }

@@ -65,6 +65,11 @@ class LlmModelDiscoveryServiceTest {
             exception = assertThrows(LlmModelDiscoveryException.class,
                     () -> service.discover(LlmProvider.XAI, "test-key"));
             assertEquals(502, exception.statusCode());
+
+            exception = assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.discover(LlmProvider.AZURE_OPENAI, "test-key"));
+            assertEquals(400, exception.statusCode());
+            assertTrue(exception.getMessage().contains("configure the deployment name manually"));
         } finally {
             server.stop(0);
         }

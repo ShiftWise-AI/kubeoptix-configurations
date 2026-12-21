@@ -75,6 +75,8 @@ public class LlmModelDiscoveryService {
                         .GET()
                         .build();
                 case XAI -> bearerRequest(xAiModelsUrl, credential);
+                case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
+                        "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
                 case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
             };
         } catch (IllegalArgumentException exception) {

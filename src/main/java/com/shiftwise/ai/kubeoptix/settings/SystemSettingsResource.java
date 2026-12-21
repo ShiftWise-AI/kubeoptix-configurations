@@ -23,6 +23,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -52,6 +53,8 @@ public class SystemSettingsResource {
                             "cursorModel": "gpt-4.1",
                             "llmApiKey": "llm-api-key",
                             "llmModel": "llama-3.3-70b",
+                            "llmBaseUrl": "https://resource-name.openai.azure.com",
+                            "llmProvider": "azure_openai",
                             "status": "active",
                             "defaultExtractionMethod": "llm"
                         }
@@ -283,6 +286,7 @@ public class SystemSettingsResource {
         if (request.llmModel() != null) {
             settings.llmModel = validateModel(request.llmModel());
         }
+        settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
         applyCredential(request, settings);
     }
 
@@ -292,6 +296,9 @@ public class SystemSettingsResource {
         }
         if (request.llmModel() != null) {
             settings.llmModel = validateModel(request.llmModel());
+        }
+        if (request.llmBaseUrl() != null) {
+            settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
         }
         applyCredential(request, settings);
     }
@@ -324,6 +331,26 @@ public class SystemSettingsResource {
             throw new BadRequestException("llmModel must not be blank");
         }
         return model.trim();
+    }
+
+    private static String validateBaseUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return null;
+        }
+        String normalized = baseUrl.trim();
+        URI uri;
+        try {
+            uri = URI.create(normalized);
+        } catch (IllegalArgumentException exception) {
+            throw new BadRequestException("llmBaseUrl must be an absolute HTTP(S) URL");
+        }
+        if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null
+                || uri.getFragment() != null) {
+            throw new BadRequestException(
+                    "llmBaseUrl must be an absolute HTTP(S) URL without user info, query, or fragment");
+        }
+        return normalized;
     }
 
     private static String validateLanguage(String language) {

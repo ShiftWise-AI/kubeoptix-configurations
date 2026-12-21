@@ -157,7 +157,8 @@ curl --fail http://localhost:8000/system-settings
 
 ### Multi-provider LLM settings
 
-The settings record has one active provider: `openai`, `gemini`, `anthropic`, or `xai`.
+The settings record has one active provider: `openai`, `gemini`, `anthropic`, `xai`, or
+`azure_openai`.
 The provider and model are returned as metadata; API credentials are never returned as raw values.
 `llmCredential.configured` and `llmCredential.masked` describe credential state, and a separate
 legacy `llmApiKey` field remains in update payloads for migration compatibility but is absent from responses.
@@ -191,6 +192,10 @@ provider credential is already stored in system settings.
 If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
 without exposing its response body or the credential. For the recognized xAI invalid-key error,
 the response also indicates that the API key was rejected.
+
+For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and set `llmModel` to
+the deployment name. Model discovery is unavailable because listing deployments requires Azure
+control-plane authentication rather than the API key used for inference.
 
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use
