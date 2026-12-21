@@ -16,13 +16,13 @@ public record LlmProviderCatalog(
 
     public static LlmProviderCatalog forProvider(LlmProvider provider) {
         return switch (provider) {
-            case OPENAI -> new LlmProviderCatalog(provider, false, true,
+            case OPENAI -> new LlmProviderCatalog(provider, true, true,
                     List.of("gpt-4.1", "gpt-4o"));
-            case GEMINI -> new LlmProviderCatalog(provider, false, true,
+            case GEMINI -> new LlmProviderCatalog(provider, true, true,
                     List.of("gemini-2.5-pro", "gemini-2.5-flash"));
-            case ANTHROPIC -> new LlmProviderCatalog(provider, false, true,
+            case ANTHROPIC -> new LlmProviderCatalog(provider, true, true,
                     List.of("claude-sonnet-4-20250514"));
-            case XAI -> new LlmProviderCatalog(provider, false, true,
+            case XAI -> new LlmProviderCatalog(provider, true, true,
                     List.of("grok-3", "grok-3-mini"));
             case LEGACY -> new LlmProviderCatalog(provider, false, true, List.of());
         };

@@ -1,5 +1,6 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,5 +37,16 @@ class LlmProviderTest {
         assertFalse(LlmCredentialStatus.from(null).configured());
         assertFalse(LlmCredentialStatus.from("  ").configured());
         assertTrue(LlmCredentialStatus.from("replacement-key").configured());
+    }
+
+    @Test
+    void discoveryRequestAcceptsProviderAliases() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        LlmModelDiscoveryRequest request = mapper.readValue(
+                "{\"llmProvider\":\"gemini\",\"llmApiKey\":\"test-key\"}",
+                LlmModelDiscoveryRequest.class);
+
+        assertEquals(LlmProvider.GEMINI, request.provider());
+        assertEquals("test-key", request.credential());
     }
 }

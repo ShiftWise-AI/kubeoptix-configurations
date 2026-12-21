@@ -18,6 +18,8 @@ class SystemSettingsOpenApiTest {
                 .body(containsString("/system-settings"))
                 .body(containsString("/system-settings/status"))
                 .body(containsString("/system-settings/llm/providers"))
+                .body(containsString("/system-settings/llm/models"))
+                .body(containsString("Discover available LLM models"))
                 .body(containsString("/system-settings/runtime/llm"))
                 .body(containsString("Settings payload"));
     }

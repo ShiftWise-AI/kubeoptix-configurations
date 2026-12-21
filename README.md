@@ -139,7 +139,7 @@ curl --fail http://localhost:8000/q/health/ready
 
 | Resource | Endpoints | Purpose |
 | :--- | :--- | :--- |
-| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, status, logo, and the controlled runtime credential |
+| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/llm/models`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, model discovery, status, logo, and the controlled runtime credential |
 | Documents | `/documents`, `/documents/{documentName}` | Manage report document metadata |
 | Versions | `/versions`, `/versions/{id}` | Manage Markdown report versions |
 | Authors | `/authors`, `/authors/{id}` | Manage author records |
@@ -177,6 +177,17 @@ An unrelated PATCH or a provider/model-only update never overwrites the existing
 Provider catalog discovery is available at `GET /system-settings/llm/providers`.
 The catalog is informational and does not verify account access. Any nonblank provider-specific
 model ID is accepted as a manual model ID.
+
+Provider model discovery is available at `POST /system-settings/llm/models`:
+
+```bash
+curl --fail -X POST http://localhost:8000/system-settings/llm/models \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"openai","credential":"secret"}'
+```
+
+The request returns a JSON array of model IDs. `credential` is optional when the matching
+provider credential is already stored in system settings.
 
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use

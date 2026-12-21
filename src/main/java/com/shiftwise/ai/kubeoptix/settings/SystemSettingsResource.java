@@ -16,10 +16,12 @@ import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.PATCH;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.ServerErrorException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.List;
@@ -36,6 +38,9 @@ public class SystemSettingsResource {
     @Inject
     @ConfigProperty(name = "kubeoptix.internal.runtime-token", defaultValue = "disabled")
     String runtimeToken;
+
+    @Inject
+    LlmModelDiscoveryService llmModelDiscoveryService;
 
     @PUT
     @Transactional
@@ -161,6 +166,40 @@ public class SystemSettingsResource {
             return LlmProviderCatalog.forProvider(LlmProvider.fromValue(provider));
         } catch (IllegalArgumentException exception) {
             throw new BadRequestException(exception.getMessage());
+        }
+    }
+
+    @POST
+    @Path("/llm/models")
+    @Operation(summary = "Discover available LLM models",
+            description = "Returns model IDs reported by the selected provider. Uses the supplied credential or the stored credential.")
+    @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
+            schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
+    @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
+            schema = @Schema(type = SchemaType.ARRAY, implementation = String.class)))
+    @APIResponse(responseCode = "400", description = "Invalid provider or missing credential.")
+    @APIResponse(responseCode = "502", description = "The provider discovery request failed.")
+    public List<String> discoverLlmModels(LlmModelDiscoveryRequest request) {
+        if (request == null || request.provider() == null) {
+            throw new BadRequestException("provider must be provided");
+        }
+
+        String credential = request.credential();
+        if (credential == null || credential.isBlank()) {
+            SystemSettings settings = findSettings();
+            if (settings != null
+                    && (settings.llmProvider == null || settings.llmProvider == request.provider())) {
+                credential = settings.llmApiKey;
+            }
+        }
+
+        try {
+            return llmModelDiscoveryService.discover(request.provider(), credential);
+        } catch (LlmModelDiscoveryException exception) {
+            if (exception.statusCode() == 400) {
+                throw new BadRequestException(exception.getMessage());
+            }
+            throw new ServerErrorException(exception.statusCode(), exception);
         }
     }
 
