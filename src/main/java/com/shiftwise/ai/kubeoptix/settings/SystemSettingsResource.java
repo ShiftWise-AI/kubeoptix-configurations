@@ -49,6 +49,12 @@ public class SystemSettingsResource {
     @Inject
     GeminiModelValidationService geminiModelValidationService;
 
+    @Inject
+    AnthropicModelValidationService anthropicModelValidationService;
+
+    @Inject
+    XAiModelValidationService xAiModelValidationService;
+
     @PUT
     @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
@@ -254,6 +260,56 @@ public class SystemSettingsResource {
         }
         try {
             boolean valid = geminiModelValidationService.validate(request.model(), credential);
+            return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/anthropic/validate")
+    @Operation(summary = "Validate an Anthropic model",
+            description = "Tests one model with a potentially billable Messages tool-calling request.")
+    @APIResponse(responseCode = "200", description = "Whether the tool call was confirmed or inconclusive.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
+    public Response validateAnthropicModel(AnthropicModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.ANTHROPIC) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            boolean valid = anthropicModelValidationService.validate(request.model(), credential);
+            return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/xai/validate")
+    @Operation(summary = "Validate an xAI model",
+            description = "Tests one model with a potentially billable Responses function-calling request.")
+    @APIResponse(responseCode = "200", description = "Whether the function call was confirmed or inconclusive.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
+    public Response validateXAiModel(XAiModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.XAI) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            boolean valid = xAiModelValidationService.validate(request.model(), credential);
             return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();

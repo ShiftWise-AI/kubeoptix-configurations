@@ -208,6 +208,16 @@ It sends one potentially billable Gemini function-calling request and returns `v
 `inconclusive`. If omitted, the stored Gemini credential is used; an explicitly empty
 credential is rejected.
 
+`POST /system-settings/llm/anthropic/validate` accepts a `model` and an optional `credential`.
+It sends one potentially billable Anthropic Messages tool-calling request and returns `valid`
+and `inconclusive`. If omitted, the stored Anthropic credential is used; an explicitly empty
+credential is rejected.
+
+`POST /system-settings/llm/xai/validate` accepts a `model` and an optional `credential`.
+It sends one potentially billable xAI Responses function-calling request with storage disabled
+and returns `valid` and `inconclusive`. If omitted, the stored xAI credential is used; an
+explicitly empty credential is rejected.
+
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use
 OpenAI or any other provider. Select an explicit provider and model to complete migration.
