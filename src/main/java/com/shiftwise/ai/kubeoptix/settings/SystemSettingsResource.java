@@ -185,6 +185,7 @@ public class SystemSettingsResource {
         } catch (IllegalArgumentException exception) {
             throw new BadRequestException(exception.getMessage());
         }
+    }
 
     @POST
     @Path("/llm/models")
