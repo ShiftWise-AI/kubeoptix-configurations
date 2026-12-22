@@ -33,7 +33,7 @@ The service is implemented in Java with Quarkus, Hibernate ORM with Panache, and
 
 ## Key Features
 
-- Stores a single system-settings record, including locale and analysis-provider settings.
+- Stores a single system-settings record, including locale and analysis-provider credentials.
 - Provides CRUD endpoints for documents, versions, authors, and customer lists.
 - Avoids creating a duplicate version when both its description and Markdown content match the latest version.
 - Serves OpenAPI/Swagger documentation and MicroProfile health endpoints.
@@ -119,6 +119,7 @@ The Quarkus configuration is in `src/main/resources/application.properties`. Pos
 | `POSTGRESQL_DATABASE` | Yes | — | Database name |
 | `POSTGRESQL_HOST` | No | `kubeoptix-db` | Database hostname |
 | `POSTGRESQL_PORT` | No | `5432` | Database port |
+| `AIR_API_URL` | No | AIR integration endpoint | HTTPS base URL for the AIR reporting API |
 
 For local development, the JDBC URL defaults the host to `localhost`; in the cluster it defaults to `kubeoptix-db`. Do not commit credentials or put them in a public values file. The Helm API chart reads the database Secret named `kubeoptix-db` by default.
 
@@ -139,7 +140,7 @@ curl --fail http://localhost:8000/q/health/ready
 
 | Resource | Endpoints | Purpose |
 | :--- | :--- | :--- |
-| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/llm/models`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, model discovery, status, logo, and the controlled runtime credential |
+| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/llm/models`, `/system-settings/runtime/llm`, `/system-settings/air-api/validate` | Read/update global settings, provider metadata, model discovery, status, logo, and validate stored AIR credentials |
 | Documents | `/documents`, `/documents/{documentName}` | Manage report document metadata |
 | Versions | `/versions`, `/versions/{id}` | Manage Markdown report versions |
 | Authors | `/authors`, `/authors/{id}` | Manage author records |
@@ -162,6 +163,17 @@ The settings record has one active provider: `openai`, `gemini`, `anthropic`, `x
 The provider and model are returned as metadata; API credentials are never returned as raw values.
 `llmCredential.configured` and `llmCredential.masked` describe credential state, and a separate
 legacy `llmApiKey` field remains in update payloads for migration compatibility but is absent from responses.
+
+The AIR service credential is managed with `airApiKey` and `airApiCredentialAction` (`set` or
+`clear`) on system-settings updates. Responses expose only `airApiCredential.configured` and the
+fixed mask `********`. `POST /system-settings/air-api/validate` accepts an optional unsaved
+`credential`; when omitted, it tests the stored token. The check calls the current day's aggregate
+export over HTTPS, discards the export body, and reports only the authentication outcome. A
+successful check does not establish that the credential has an approved data-access scope.
+
+The AIR token is stored in the system-settings database field without application-level encryption.
+Protect the database and its backups with the organization's approved at-rest encryption and access
+controls.
 
 Create or replace a credential explicitly:
 

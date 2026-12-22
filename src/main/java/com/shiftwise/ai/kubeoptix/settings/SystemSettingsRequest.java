@@ -31,7 +31,12 @@ public record SystemSettingsRequest(
         @Schema(description = "Settings activation status.", example = "active", enumeration = { "active", "inactive" })
         SettingsStatus status,
         @Schema(description = "Default extraction method.", example = "llm", enumeration = { "ml", "llm" })
-        ExtractionMethod defaultExtractionMethod) {
+        ExtractionMethod defaultExtractionMethod,
+        @Schema(description = "AIR reporting service token. Never returned by the API.")
+        String airApiKey,
+        @Schema(description = "Credential mutation action. SET/ROTATE require airApiKey; CLEAR removes it.",
+                enumeration = { "set", "clear", "rotate" })
+        LlmCredentialAction airApiCredentialAction) {
 
     public SystemSettingsRequest(
             String language,
@@ -42,6 +47,6 @@ public record SystemSettingsRequest(
             SettingsStatus status,
             ExtractionMethod defaultExtractionMethod) {
         this(language, cursorApiKey, cursorModel, llmApiKey, llmModel, null, null, null, status,
-                defaultExtractionMethod);
+                defaultExtractionMethod, null, null);
     }
 }
