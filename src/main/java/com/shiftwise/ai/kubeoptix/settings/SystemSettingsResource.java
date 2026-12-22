@@ -43,6 +43,9 @@ public class SystemSettingsResource {
     @Inject
     LlmModelDiscoveryService llmModelDiscoveryService;
 
+    @Inject
+    OpenAiModelsValidationService openAiModelsValidationService;
+
     @PUT
     @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
@@ -202,6 +205,30 @@ public class SystemSettingsResource {
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode())
                     .entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/openai/validate-models")
+    @Operation(summary = "Validate OpenAI models",
+            description = "Tests up to 20 model IDs using billable Chat Completions requests with function calling.")
+    @APIResponse(responseCode = "200", description = "Confirmed models and the number of inconclusive checks.")
+    @APIResponse(responseCode = "400", description = "Invalid model IDs or missing credential.")
+    public Response validateOpenAiModels(OpenAiModelsValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.OPENAI) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            return Response.ok(openAiModelsValidationService.validate(request.models(), credential)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
         }
     }
 

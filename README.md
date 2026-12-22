@@ -197,6 +197,12 @@ For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and se
 the deployment name. Model discovery is unavailable because listing deployments requires Azure
 control-plane authentication rather than the API key used for inference.
 
+`POST /system-settings/llm/openai/validate-models` accepts `models` (1–20 unique IDs) and an
+optional `credential`. It sends one billable Chat Completions function-call request per model and
+returns confirmed model IDs in `models`, the number `checked`, and the number `inconclusive`.
+Errors, timeouts, rate limits, and responses without the requested function call are inconclusive,
+not proof that a model is inactive. If omitted, the stored OpenAI credential is used.
+
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use
 OpenAI or any other provider. Select an explicit provider and model to complete migration.
