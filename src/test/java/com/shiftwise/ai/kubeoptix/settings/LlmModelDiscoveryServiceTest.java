@@ -70,6 +70,12 @@ class LlmModelDiscoveryServiceTest {
                     () -> service.discover(LlmProvider.AZURE_OPENAI, "test-key"));
             assertEquals(400, exception.statusCode());
             assertTrue(exception.getMessage().contains("configure the deployment name manually"));
+
+            exception = assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.discover(LlmProvider.CURSOR, "test-key"));
+            assertEquals(400, exception.statusCode());
+            assertTrue(exception.getMessage().contains("Cursor model discovery is unavailable"));
+            assertTrue(exception.getMessage().contains("not assumed to be an OpenAI-compatible API"));
         } finally {
             server.stop(0);
         }

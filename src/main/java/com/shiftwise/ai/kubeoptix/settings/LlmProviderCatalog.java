@@ -25,6 +25,7 @@ public record LlmProviderCatalog(
             case XAI -> new LlmProviderCatalog(provider, true, true,
                     List.of("grok-3", "grok-3-mini"));
             case AZURE_OPENAI -> new LlmProviderCatalog(provider, false, true, List.of());
+            case CURSOR -> new LlmProviderCatalog(provider, false, true, List.of());
             case LEGACY -> new LlmProviderCatalog(provider, false, true, List.of());
         };
     }
@@ -35,6 +36,7 @@ public record LlmProviderCatalog(
                 forProvider(LlmProvider.GEMINI),
                 forProvider(LlmProvider.ANTHROPIC),
                 forProvider(LlmProvider.XAI),
-                forProvider(LlmProvider.AZURE_OPENAI));
+                forProvider(LlmProvider.AZURE_OPENAI),
+                forProvider(LlmProvider.CURSOR));
     }
 }

@@ -363,8 +363,12 @@ public class SystemSettingsResource {
 
     private static void apply(SystemSettingsRequest request, SystemSettings settings) {
         settings.language = request.language() == null ? Language.DEFAULT : validateLanguage(request.language());
-        settings.cursorApiKey = request.cursorApiKey();
-        settings.cursorModel = request.cursorModel();
+        settings.cursorApiKey = request.cursorApiKey() == null || request.cursorApiKey().isBlank()
+                ? null
+                : request.cursorApiKey();
+        settings.cursorModel = request.cursorModel() == null || request.cursorModel().isBlank()
+                ? null
+                : request.cursorModel();
         applyLlm(request, settings);
         settings.status = request.status() == null ? SettingsStatus.ACTIVE : request.status();
         settings.defaultExtractionMethod = request.defaultExtractionMethod() == null ? ExtractionMethod.ML
@@ -376,10 +380,10 @@ public class SystemSettingsResource {
             settings.language = validateLanguage(request.language());
         }
         if (request.cursorApiKey() != null) {
-            settings.cursorApiKey = request.cursorApiKey();
+            settings.cursorApiKey = request.cursorApiKey().isBlank() ? null : request.cursorApiKey();
         }
         if (request.cursorModel() != null) {
-            settings.cursorModel = request.cursorModel();
+            settings.cursorModel = request.cursorModel().isBlank() ? null : request.cursorModel();
         }
         mergeLlm(request, settings);
         if (request.status() != null) {

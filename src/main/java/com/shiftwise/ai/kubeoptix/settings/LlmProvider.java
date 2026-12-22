@@ -9,6 +9,7 @@ public enum LlmProvider {
     ANTHROPIC("anthropic"),
     XAI("xai"),
     AZURE_OPENAI("azure_openai"),
+    CURSOR("cursor"),
     LEGACY("legacy");
 
     private final String value;
@@ -41,6 +42,9 @@ public enum LlmProvider {
         }
         if ("azure-openai".equals(normalized) || "azure".equals(normalized)) {
             return AZURE_OPENAI;
+        }
+        if ("cursor-ai".equals(normalized) || "cursor_ai".equals(normalized)) {
+            return CURSOR;
         }
         throw new IllegalArgumentException("Unknown LLM provider: " + value);
     }

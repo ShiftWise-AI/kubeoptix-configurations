@@ -15,6 +15,8 @@ class LlmProviderTest {
         assertEquals(LlmProvider.GEMINI, LlmProvider.fromValue("google"));
         assertEquals(LlmProvider.XAI, LlmProvider.fromValue("grok"));
         assertEquals(LlmProvider.AZURE_OPENAI, LlmProvider.fromValue("azure"));
+        assertEquals(LlmProvider.CURSOR, LlmProvider.fromValue("cursor"));
+        assertEquals(LlmProvider.CURSOR, LlmProvider.fromValue("cursor_ai"));
         assertThrows(IllegalArgumentException.class, () -> LlmProvider.fromValue("unknown"));
     }
 
@@ -27,6 +29,35 @@ class LlmProviderTest {
         assertTrue(catalog.examples().isEmpty());
         assertTrue(LlmProviderCatalog.all().stream()
                 .anyMatch(entry -> entry.provider() == LlmProvider.AZURE_OPENAI));
+    }
+
+    @Test
+    void cursorUsesManualModelContractWithoutDiscovery() {
+        LlmProviderCatalog catalog = LlmProviderCatalog.forProvider(LlmProvider.CURSOR);
+
+        assertFalse(catalog.discoveryAvailable());
+        assertTrue(catalog.manualModelAllowed());
+        assertTrue(catalog.examples().isEmpty());
+        assertTrue(LlmProviderCatalog.all().stream()
+                .anyMatch(entry -> entry.provider() == LlmProvider.CURSOR));
+    }
+
+    @Test
+    void cursorSecretsRemainMaskedAndLegacyFieldsStaySeparate() {
+        SystemSettings settings = new SystemSettings();
+        settings.cursorApiKey = "cursor-secret";
+        settings.cursorModel = "existing-cursor-model";
+        settings.llmProvider = LlmProvider.CURSOR;
+        settings.llmModel = "manual-cursor-model";
+
+        SystemSettingsResponse response = SystemSettingsResponse.from(settings);
+
+        assertEquals("****", response.cursorApiKey());
+        assertEquals("existing-cursor-model", response.cursorModel());
+        assertEquals(LlmProvider.CURSOR, response.llmProvider());
+        assertEquals("manual-cursor-model", response.llmModel());
+        assertTrue(response.llmApiKey() == null);
+        assertFalse(response.toString().contains("cursor-secret"));
     }
 
     @Test
@@ -91,5 +122,19 @@ class LlmProviderTest {
         assertEquals(LlmProvider.AZURE_OPENAI, request.llmProvider());
         assertEquals("deployment-name", request.llmModel());
         assertEquals("https://resource-name.openai.azure.com", request.llmBaseUrl());
+    }
+
+    @Test
+    void settingsRequestAcceptsCursorProviderAndSecretAction() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        SystemSettingsRequest request = mapper.readValue(
+                "{\"llmProvider\":\"cursor\",\"llmModel\":\"manual-model\","
+                        + "\"llmCredentialAction\":\"set\",\"llmApiKey\":\"cursor-provider-secret\"}",
+                SystemSettingsRequest.class);
+
+        assertEquals(LlmProvider.CURSOR, request.llmProvider());
+        assertEquals("manual-model", request.llmModel());
+        assertEquals(LlmCredentialAction.SET, request.llmCredentialAction());
+        assertEquals("cursor-provider-secret", request.llmApiKey());
     }
 }

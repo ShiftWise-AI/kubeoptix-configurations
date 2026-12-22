@@ -69,7 +69,8 @@ class SystemSettingsOpenApiTest {
                 .body(containsString("Discover available LLM models"))
                 .body(containsString("/system-settings/runtime/llm"))
                 .body(containsString("Settings payload"))
-                .body(containsString("azure_openai"));
+                .body(containsString("azure_openai"))
+                .body(containsString("cursor"));
     }
 
     @Test
@@ -82,6 +83,19 @@ class SystemSettingsOpenApiTest {
                 .statusCode(400)
                 .contentType("application/json")
                 .body("error", equalTo("Unknown LLM provider"));
+    }
+
+    @Test
+    void cursorDiscoveryIsExplicitlyUnavailable() {
+        given()
+                .contentType("application/json")
+                .body("{\"provider\":\"cursor\",\"credential\":\"test-key\"}")
+                .when().post("/system-settings/llm/models")
+                .then()
+                .statusCode(400)
+                .contentType("application/json")
+                .body("error", containsString("Cursor model discovery is unavailable"))
+                .body("error", containsString("not assumed to be an OpenAI-compatible API"));
     }
 
     @Test
