@@ -157,8 +157,8 @@ curl --fail http://localhost:8000/system-settings
 
 ### Multi-provider LLM settings
 
-The settings record has one active provider: `openai`, `gemini`, `anthropic`, `xai`, or
-`azure_openai`.
+The settings record has one active provider: `openai`, `gemini`, `anthropic`, `xai`,
+`azure_openai`, or `cursor`.
 The provider and model are returned as metadata; API credentials are never returned as raw values.
 `llmCredential.configured` and `llmCredential.masked` describe credential state, and a separate
 legacy `llmApiKey` field remains in update payloads for migration compatibility but is absent from responses.
@@ -196,6 +196,15 @@ the response also indicates that the API key was rejected.
 For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and set `llmModel` to
 the deployment name. Model discovery is unavailable because listing deployments requires Azure
 control-plane authentication rather than the API key used for inference.
+
+Cursor is represented explicitly as `llmProvider: "cursor"`, but its public model and credential
+integration is not assumed to be an OpenAI-compatible API. Model discovery is unavailable and no
+Cursor model ID is presented as an entitlement or account-access check; configure the model name
+manually when the separate Cursor workflow is intended to consume it. The existing `cursorApiKey`
+and `cursorModel` fields remain supported for backward compatibility and are distinct from the
+general `llmApiKey`/`llmModel` provider contract. `cursorApiKey` is always masked in settings
+responses and a blank value in create or update payloads clears it. Cursor credentials must not be
+logged or copied into general settings responses.
 
 `POST /system-settings/llm/openai/validate-models` accepts `models` (1–20 unique IDs) and an
 optional `credential`. It sends one billable Chat Completions function-call request per model and

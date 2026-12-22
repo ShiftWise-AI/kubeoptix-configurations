@@ -21,7 +21,7 @@ public record SystemSettingsRequest(
                 example = "https://resource-name.openai.azure.com")
         String llmBaseUrl,
         @Schema(description = "Active external LLM provider.", example = "openai",
-                enumeration = { "openai", "gemini", "anthropic", "xai", "azure_openai" })
+                enumeration = { "openai", "gemini", "anthropic", "xai", "azure_openai", "cursor" })
         @JsonAlias({ "provider", "activeProvider", "activeLlmProvider" })
         LlmProvider llmProvider,
         @Schema(description = "Credential mutation action. SET/ROTATE require llmApiKey; CLEAR removes it.",

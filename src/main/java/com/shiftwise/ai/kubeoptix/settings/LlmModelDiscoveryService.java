@@ -77,6 +77,9 @@ public class LlmModelDiscoveryService {
                 case XAI -> bearerRequest(xAiModelsUrl, credential);
                 case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
                         "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
+                case CURSOR -> throw new LlmModelDiscoveryException(400,
+                        "Cursor model discovery is unavailable; configure the Cursor model manually. "
+                                + "The existing Cursor integration is not assumed to be an OpenAI-compatible API.");
                 case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
             };
         } catch (IllegalArgumentException exception) {
