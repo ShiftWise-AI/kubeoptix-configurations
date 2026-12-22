@@ -26,8 +26,6 @@ public record SystemSettingsResponse(
         LlmProvider llmProvider,
     @Schema(description = "Masked credential status for the active provider.")
         LlmCredentialStatus llmCredential,
-    @Schema(description = "Whether the AIR service token is configured. Its value is never returned.")
-        AirApiCredentialStatus airApiCredential,
     @Schema(description = "Settings activation status.", example = "active")
         SettingsStatus status,
     @Schema(description = "Default extraction method.", example = "llm")
@@ -51,7 +49,6 @@ public record SystemSettingsResponse(
                 settings.llmBaseUrl,
                 provider,
                 LlmCredentialStatus.from(settings.llmApiKey),
-                AirApiCredentialStatus.from(settings.airApiKey),
                 settings.status,
                 settings.defaultExtractionMethod,
                 settings.logo != null && settings.logo.length > 0,
@@ -71,7 +68,6 @@ public record SystemSettingsResponse(
             LocalDateTime createdAt) {
         this(id, language, cursorApiKey == null || cursorApiKey.isBlank() ? null : "****",
                 cursorModel, null, llmModel, null, LlmProvider.LEGACY,
-                LlmCredentialStatus.from(llmApiKey), AirApiCredentialStatus.from(null), status,
-                defaultExtractionMethod, hasLogo, createdAt);
+                LlmCredentialStatus.from(llmApiKey), status, defaultExtractionMethod, hasLogo, createdAt);
     }
 }

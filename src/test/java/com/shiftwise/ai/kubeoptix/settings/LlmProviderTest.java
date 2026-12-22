@@ -33,7 +33,6 @@ class LlmProviderTest {
     void publicResponseMasksCredentialsAndPreservesLegacyProvider() {
         SystemSettings settings = new SystemSettings();
         settings.llmApiKey = "sk-secret-value";
-        settings.airApiKey = "air-service-secret";
         settings.llmModel = "legacy-model";
         settings.llmBaseUrl = "https://resource-name.openai.azure.com";
 
@@ -44,17 +43,7 @@ class LlmProviderTest {
         assertTrue(response.llmCredential().configured());
         assertFalse(response.llmCredential().masked().contains("sk-secret"));
         assertTrue(response.llmApiKey() == null);
-        assertTrue(response.airApiCredential().configured());
-        assertEquals("********", response.airApiCredential().masked());
-        assertFalse(response.airApiCredential().masked().contains("air-service-secret"));
         assertEquals(settings.llmBaseUrl, response.llmBaseUrl());
-    }
-
-    @Test
-    void airCredentialStatusDoesNotExposeAnyTokenCharacters() {
-        assertEquals(new AirApiCredentialStatus(false, null), AirApiCredentialStatus.from(null));
-        assertEquals(new AirApiCredentialStatus(true, "********"),
-                AirApiCredentialStatus.from("air-service-secret"));
     }
 
     @Test

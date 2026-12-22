@@ -55,9 +55,6 @@ public class SystemSettingsResource {
     @Inject
     XAiModelValidationService xAiModelValidationService;
 
-    @Inject
-    AirApiValidationService airApiValidationService;
-
     @PUT
     @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
@@ -112,27 +109,6 @@ public class SystemSettingsResource {
     @APIResponse(responseCode = "404", description = "System settings were not configured yet.")
     public SystemSettingsStatusResponse status() {
         return new SystemSettingsStatusResponse(requiredSettings().status);
-    }
-
-    @POST
-    @Path("/air-api/validate")
-    @Operation(summary = "Test AIR reporting API credentials",
-            description = "Tests a supplied token or the stored AIR token against a one-day aggregate export. "
-                    + "The export response is discarded; HTTP 2xx confirms authentication only, not data-scope entitlement.")
-    @APIResponse(responseCode = "200", description = "Authentication outcome without report data.",
-            content = @Content(mediaType = MediaType.APPLICATION_JSON,
-                    schema = @Schema(implementation = AirApiValidationResponse.class)))
-    @APIResponse(responseCode = "400", description = "No valid AIR token is supplied or stored.")
-    public AirApiValidationResponse validateAirApi(AirApiValidationRequest request) {
-        String credential = request == null ? null : request.credential();
-        if (credential != null && credential.isBlank()) {
-            throw new BadRequestException("AIR credential must not be blank.");
-        }
-        if (credential == null) {
-            SystemSettings settings = findSettings();
-            credential = settings == null ? null : settings.airApiKey;
-        }
-        return airApiValidationService.validate(credential);
     }
 
     @GET
@@ -390,7 +366,6 @@ public class SystemSettingsResource {
         settings.cursorApiKey = request.cursorApiKey();
         settings.cursorModel = request.cursorModel();
         applyLlm(request, settings);
-        applyAirApiCredential(request, settings);
         settings.status = request.status() == null ? SettingsStatus.ACTIVE : request.status();
         settings.defaultExtractionMethod = request.defaultExtractionMethod() == null ? ExtractionMethod.ML
                 : request.defaultExtractionMethod();
@@ -407,7 +382,6 @@ public class SystemSettingsResource {
             settings.cursorModel = request.cursorModel();
         }
         mergeLlm(request, settings);
-        mergeAirApiCredential(request, settings);
         if (request.status() != null) {
             settings.status = request.status();
         }
@@ -460,31 +434,6 @@ public class SystemSettingsResource {
                 return;
             }
             settings.llmApiKey = request.llmApiKey();
-        }
-    }
-
-    private static void applyAirApiCredential(SystemSettingsRequest request, SystemSettings settings) {
-        LlmCredentialAction action = request.airApiCredentialAction();
-        if (action == LlmCredentialAction.CLEAR) {
-            settings.airApiKey = null;
-            return;
-        }
-        if (action == LlmCredentialAction.SET || action == LlmCredentialAction.ROTATE) {
-            if (request.airApiKey() == null || request.airApiKey().isBlank()) {
-                throw new BadRequestException("airApiKey must not be blank when the credential action is "
-                        + action.value());
-            }
-            settings.airApiKey = request.airApiKey();
-            return;
-        }
-        if (request.airApiKey() != null) {
-            settings.airApiKey = request.airApiKey().isBlank() ? null : request.airApiKey();
-        }
-    }
-
-    private static void mergeAirApiCredential(SystemSettingsRequest request, SystemSettings settings) {
-        if (request.airApiCredentialAction() != null || request.airApiKey() != null) {
-            applyAirApiCredential(request, settings);
         }
     }
 

@@ -31,9 +31,6 @@ public class SystemSettings extends PanacheEntityBase {
     @Column(name = "cursor_model")
     public String cursorModel;
 
-    @Column(name = "air_api_key")
-    public String airApiKey;
-
     @Column(name = "llm_api_key")
     public String llmApiKey;
 
