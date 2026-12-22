@@ -16,13 +16,16 @@ import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.PATCH;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.net.URI;
 import java.util.List;
+import java.util.Map;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import jakarta.inject.Inject;
@@ -37,6 +40,21 @@ public class SystemSettingsResource {
     @ConfigProperty(name = "kubeoptix.internal.runtime-token", defaultValue = "disabled")
     String runtimeToken;
 
+    @Inject
+    LlmModelDiscoveryService llmModelDiscoveryService;
+
+    @Inject
+    OpenAiModelsValidationService openAiModelsValidationService;
+
+    @Inject
+    GeminiModelValidationService geminiModelValidationService;
+
+    @Inject
+    AnthropicModelValidationService anthropicModelValidationService;
+
+    @Inject
+    XAiModelValidationService xAiModelValidationService;
+
     @PUT
     @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
@@ -47,6 +65,8 @@ public class SystemSettingsResource {
                             "cursorModel": "gpt-4.1",
                             "llmApiKey": "llm-api-key",
                             "llmModel": "llama-3.3-70b",
+                            "llmBaseUrl": "https://resource-name.openai.azure.com",
+                            "llmProvider": "azure_openai",
                             "status": "active",
                             "defaultExtractionMethod": "llm"
                         }
@@ -164,6 +184,138 @@ public class SystemSettingsResource {
         }
     }
 
+    @POST
+    @Path("/llm/models")
+    @Operation(summary = "Discover available LLM models",
+            description = "Returns model IDs reported by the selected provider. Uses the supplied credential or the stored credential.")
+    @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
+            schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
+    @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
+            schema = @Schema(type = SchemaType.ARRAY, implementation = String.class)))
+    @APIResponse(responseCode = "400", description = "Invalid provider or missing credential.")
+    @APIResponse(responseCode = "502", description = "The provider discovery request failed.")
+    public Response discoverLlmModels(LlmModelDiscoveryRequest request) {
+        if (request == null || request.provider() == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "provider must be provided")).build();
+        }
+
+        String credential = request.credential();
+        if (credential == null || credential.isBlank()) {
+            SystemSettings settings = findSettings();
+            if (settings != null
+                    && (settings.llmProvider == null || settings.llmProvider == request.provider())) {
+                credential = settings.llmApiKey;
+            }
+        }
+
+        try {
+            return Response.ok(llmModelDiscoveryService.discover(request.provider(), credential)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode())
+                    .entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/openai/validate-models")
+    @Operation(summary = "Validate OpenAI models",
+            description = "Tests up to 20 model IDs using billable Chat Completions requests with function calling.")
+    @APIResponse(responseCode = "200", description = "Confirmed models and the number of inconclusive checks.")
+    @APIResponse(responseCode = "400", description = "Invalid model IDs or missing credential.")
+    public Response validateOpenAiModels(OpenAiModelsValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.OPENAI) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            return Response.ok(openAiModelsValidationService.validate(request.models(), credential)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/gemini/validate")
+    @Operation(summary = "Validate a Gemini model",
+            description = "Tests one model with a potentially billable generateContent function-calling request.")
+    @APIResponse(responseCode = "200", description = "Whether the function call was confirmed or inconclusive.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
+    public Response validateGeminiModel(GeminiModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.GEMINI) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            boolean valid = geminiModelValidationService.validate(request.model(), credential);
+            return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/anthropic/validate")
+    @Operation(summary = "Validate an Anthropic model",
+            description = "Tests one model with a potentially billable Messages tool-calling request.")
+    @APIResponse(responseCode = "200", description = "Whether the tool call was confirmed or inconclusive.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
+    public Response validateAnthropicModel(AnthropicModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.ANTHROPIC) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            boolean valid = anthropicModelValidationService.validate(request.model(), credential);
+            return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/xai/validate")
+    @Operation(summary = "Validate an xAI model",
+            description = "Tests one model with a potentially billable Responses function-calling request.")
+    @APIResponse(responseCode = "200", description = "Whether the function call was confirmed or inconclusive.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
+    public Response validateXAiModel(XAiModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.XAI) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            boolean valid = xAiModelValidationService.validate(request.model(), credential);
+            return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
     @GET
     @Path("/runtime/llm")
     @Operation(summary = "Get the active LLM credential for the Analyzer",
@@ -245,6 +397,7 @@ public class SystemSettingsResource {
         if (request.llmModel() != null) {
             settings.llmModel = validateModel(request.llmModel());
         }
+        settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
         applyCredential(request, settings);
     }
 
@@ -254,6 +407,9 @@ public class SystemSettingsResource {
         }
         if (request.llmModel() != null) {
             settings.llmModel = validateModel(request.llmModel());
+        }
+        if (request.llmBaseUrl() != null) {
+            settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
         }
         applyCredential(request, settings);
     }
@@ -286,6 +442,26 @@ public class SystemSettingsResource {
             throw new BadRequestException("llmModel must not be blank");
         }
         return model.trim();
+    }
+
+    private static String validateBaseUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return null;
+        }
+        String normalized = baseUrl.trim();
+        URI uri;
+        try {
+            uri = URI.create(normalized);
+        } catch (IllegalArgumentException exception) {
+            throw new BadRequestException("llmBaseUrl must be an absolute HTTP(S) URL");
+        }
+        if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                || uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null
+                || uri.getFragment() != null) {
+            throw new BadRequestException(
+                    "llmBaseUrl must be an absolute HTTP(S) URL without user info, query, or fragment");
+        }
+        return normalized;
     }
 
     private static String validateLanguage(String language) {

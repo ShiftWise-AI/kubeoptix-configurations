@@ -18,6 +18,9 @@ public record SystemSettingsResponse(
         String llmApiKey,
     @Schema(description = "External LLM provider model name.", example = "llama-3.3-70b")
         String llmModel,
+    @Schema(description = "External LLM provider API base URL. Azure OpenAI uses its resource endpoint.",
+            example = "https://resource-name.openai.azure.com")
+        String llmBaseUrl,
     @Schema(description = "Active external LLM provider. LEGACY identifies records awaiting provider selection.",
             example = "openai")
         LlmProvider llmProvider,
@@ -43,6 +46,7 @@ public record SystemSettingsResponse(
                 settings.cursorModel,
                 null,
                 settings.llmModel,
+                settings.llmBaseUrl,
                 provider,
                 LlmCredentialStatus.from(settings.llmApiKey),
                 settings.status,
@@ -63,7 +67,7 @@ public record SystemSettingsResponse(
             boolean hasLogo,
             LocalDateTime createdAt) {
         this(id, language, cursorApiKey == null || cursorApiKey.isBlank() ? null : "****",
-                cursorModel, null, llmModel, LlmProvider.LEGACY,
+                cursorModel, null, llmModel, null, LlmProvider.LEGACY,
                 LlmCredentialStatus.from(llmApiKey), status, defaultExtractionMethod, hasLogo, createdAt);
     }
 }

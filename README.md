@@ -139,7 +139,7 @@ curl --fail http://localhost:8000/q/health/ready
 
 | Resource | Endpoints | Purpose |
 | :--- | :--- | :--- |
-| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, status, logo, and the controlled runtime credential |
+| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/llm/models`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, model discovery, status, logo, and the controlled runtime credential |
 | Documents | `/documents`, `/documents/{documentName}` | Manage report document metadata |
 | Versions | `/versions`, `/versions/{id}` | Manage Markdown report versions |
 | Authors | `/authors`, `/authors/{id}` | Manage author records |
@@ -157,7 +157,8 @@ curl --fail http://localhost:8000/system-settings
 
 ### Multi-provider LLM settings
 
-The settings record has one active provider: `openai`, `gemini`, `anthropic`, or `xai`.
+The settings record has one active provider: `openai`, `gemini`, `anthropic`, `xai`, or
+`azure_openai`.
 The provider and model are returned as metadata; API credentials are never returned as raw values.
 `llmCredential.configured` and `llmCredential.masked` describe credential state, and a separate
 legacy `llmApiKey` field remains in update payloads for migration compatibility but is absent from responses.
@@ -177,6 +178,45 @@ An unrelated PATCH or a provider/model-only update never overwrites the existing
 Provider catalog discovery is available at `GET /system-settings/llm/providers`.
 The catalog is informational and does not verify account access. Any nonblank provider-specific
 model ID is accepted as a manual model ID.
+
+Provider model discovery is available at `POST /system-settings/llm/models`:
+
+```bash
+curl --fail -X POST http://localhost:8000/system-settings/llm/models \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"openai","credential":"secret"}'
+```
+
+The request returns a JSON array of model IDs. `credential` is optional when the matching
+provider credential is already stored in system settings.
+If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
+without exposing its response body or the credential. For the recognized xAI invalid-key error,
+the response also indicates that the API key was rejected.
+
+For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and set `llmModel` to
+the deployment name. Model discovery is unavailable because listing deployments requires Azure
+control-plane authentication rather than the API key used for inference.
+
+`POST /system-settings/llm/openai/validate-models` accepts `models` (1–20 unique IDs) and an
+optional `credential`. It sends one billable Chat Completions function-call request per model and
+returns confirmed model IDs in `models`, the number `checked`, and the number `inconclusive`.
+Errors, timeouts, rate limits, and responses without the requested function call are inconclusive,
+not proof that a model is inactive. If omitted, the stored OpenAI credential is used.
+
+`POST /system-settings/llm/gemini/validate` accepts a `model` and an optional `credential`.
+It sends one potentially billable Gemini function-calling request and returns `valid` and
+`inconclusive`. If omitted, the stored Gemini credential is used; an explicitly empty
+credential is rejected.
+
+`POST /system-settings/llm/anthropic/validate` accepts a `model` and an optional `credential`.
+It sends one potentially billable Anthropic Messages tool-calling request and returns `valid`
+and `inconclusive`. If omitted, the stored Anthropic credential is used; an explicitly empty
+credential is rejected.
+
+`POST /system-settings/llm/xai/validate` accepts a `model` and an optional `credential`.
+It sends one potentially billable xAI Responses function-calling request with storage disabled
+and returns `valid` and `inconclusive`. If omitted, the stored xAI credential is used; an
+explicitly empty credential is rejected.
 
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use

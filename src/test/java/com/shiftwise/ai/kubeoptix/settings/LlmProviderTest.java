@@ -1,5 +1,6 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,7 +14,19 @@ class LlmProviderTest {
     void aliasesNormalizeProviderNames() {
         assertEquals(LlmProvider.GEMINI, LlmProvider.fromValue("google"));
         assertEquals(LlmProvider.XAI, LlmProvider.fromValue("grok"));
+        assertEquals(LlmProvider.AZURE_OPENAI, LlmProvider.fromValue("azure"));
         assertThrows(IllegalArgumentException.class, () -> LlmProvider.fromValue("unknown"));
+    }
+
+    @Test
+    void azureOpenAiAllowsManualDeploymentNamesWithoutCatalogDiscovery() {
+        LlmProviderCatalog catalog = LlmProviderCatalog.forProvider(LlmProvider.AZURE_OPENAI);
+
+        assertFalse(catalog.discoveryAvailable());
+        assertTrue(catalog.manualModelAllowed());
+        assertTrue(catalog.examples().isEmpty());
+        assertTrue(LlmProviderCatalog.all().stream()
+                .anyMatch(entry -> entry.provider() == LlmProvider.AZURE_OPENAI));
     }
 
     @Test
@@ -21,6 +34,7 @@ class LlmProviderTest {
         SystemSettings settings = new SystemSettings();
         settings.llmApiKey = "sk-secret-value";
         settings.llmModel = "legacy-model";
+        settings.llmBaseUrl = "https://resource-name.openai.azure.com";
 
         SystemSettingsResponse response = SystemSettingsResponse.from(settings);
 
@@ -29,6 +43,23 @@ class LlmProviderTest {
         assertTrue(response.llmCredential().configured());
         assertFalse(response.llmCredential().masked().contains("sk-secret"));
         assertTrue(response.llmApiKey() == null);
+        assertEquals(settings.llmBaseUrl, response.llmBaseUrl());
+    }
+
+    @Test
+    void runtimeSettingsIncludeProviderBaseUrl() {
+        SystemSettings settings = new SystemSettings();
+        settings.llmProvider = LlmProvider.AZURE_OPENAI;
+        settings.llmModel = "deployment-name";
+        settings.llmBaseUrl = "https://resource-name.openai.azure.com";
+        settings.llmApiKey = "test-key";
+
+        SystemSettingsRuntimeResponse response = SystemSettingsRuntimeResponse.from(settings);
+
+        assertEquals(LlmProvider.AZURE_OPENAI, response.provider());
+        assertEquals("deployment-name", response.model());
+        assertEquals(settings.llmBaseUrl, response.baseUrl());
+        assertEquals("test-key", response.apiKey());
     }
 
     @Test
@@ -36,5 +67,29 @@ class LlmProviderTest {
         assertFalse(LlmCredentialStatus.from(null).configured());
         assertFalse(LlmCredentialStatus.from("  ").configured());
         assertTrue(LlmCredentialStatus.from("replacement-key").configured());
+    }
+
+    @Test
+    void discoveryRequestAcceptsProviderAliases() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        LlmModelDiscoveryRequest request = mapper.readValue(
+                "{\"llmProvider\":\"gemini\",\"llmApiKey\":\"test-key\"}",
+                LlmModelDiscoveryRequest.class);
+
+        assertEquals(LlmProvider.GEMINI, request.provider());
+        assertEquals("test-key", request.credential());
+    }
+
+    @Test
+    void settingsRequestAcceptsAzureOpenAiEndpoint() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        SystemSettingsRequest request = mapper.readValue(
+                "{\"llmProvider\":\"azure_openai\",\"llmModel\":\"deployment-name\","
+                        + "\"llmBaseUrl\":\"https://resource-name.openai.azure.com\"}",
+                SystemSettingsRequest.class);
+
+        assertEquals(LlmProvider.AZURE_OPENAI, request.llmProvider());
+        assertEquals("deployment-name", request.llmModel());
+        assertEquals("https://resource-name.openai.azure.com", request.llmBaseUrl());
     }
 }

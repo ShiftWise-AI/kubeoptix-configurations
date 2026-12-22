@@ -5,6 +5,7 @@
 ### Added
 
 - Added provider-aware system settings for OpenAI, Google Gemini, Anthropic, and xAI/Grok.
+- Added Azure OpenAI configuration, provider model discovery, and connection validation for OpenAI, Gemini, Anthropic, and xAI.
 - Added provider catalog metadata and an explicit active provider/model contract.
 - Added a controlled Analyzer runtime endpoint for retrieving the active provider credential.
 
