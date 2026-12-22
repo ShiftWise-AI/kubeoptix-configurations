@@ -139,7 +139,7 @@ curl --fail http://localhost:8000/q/health/ready
 
 | Resource | Endpoints | Purpose |
 | :--- | :--- | :--- |
-| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/llm/models`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, model discovery, status, logo, and the controlled runtime credential |
+| System settings | `/system-settings`, `/system-settings/status`, `/system-settings/logo`, `/system-settings/llm/providers`, `/system-settings/llm/models`, `/system-settings/llm/cursor/validate`, `/system-settings/runtime/llm` | Read/update global settings, provider metadata, model discovery, status, logo, Cursor validation, and the controlled runtime credential |
 | Documents | `/documents`, `/documents/{documentName}` | Manage report document metadata |
 | Versions | `/versions`, `/versions/{id}` | Manage Markdown report versions |
 | Authors | `/authors`, `/authors/{id}` | Manage author records |
@@ -197,14 +197,32 @@ For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and se
 the deployment name. Model discovery is unavailable because listing deployments requires Azure
 control-plane authentication rather than the API key used for inference.
 
-Cursor is represented explicitly as `llmProvider: "cursor"`, but its public model and credential
-integration is not assumed to be an OpenAI-compatible API. Model discovery is unavailable and no
-Cursor model ID is presented as an entitlement or account-access check; configure the model name
-manually when the separate Cursor workflow is intended to consume it. The existing `cursorApiKey`
-and `cursorModel` fields remain supported for backward compatibility and are distinct from the
-general `llmApiKey`/`llmModel` provider contract. `cursorApiKey` is always masked in settings
-responses and a blank value in create or update payloads clears it. Cursor credentials must not be
-logged or copied into general settings responses.
+Cursor is represented explicitly as `llmProvider: "cursor"` and uses the supported
+`cursor-sdk==1.0.37` Python SDK rather than an assumed OpenAI-compatible API. Discovery calls
+`Cursor.models.list` and returns account-specific SDK model IDs. Catalog membership is not treated
+as evidence that inference is available.
+
+The existing `cursorApiKey` and `cursorModel` fields remain supported for backward compatibility and
+are separate from the general `llmApiKey`/`llmModel` provider contract. For an active Cursor provider,
+the runtime prefers `llmApiKey` and `llmModel`, then falls back to the legacy Cursor fields. The
+stored credential resolution is: active Cursor `llmApiKey`, otherwise legacy `cursorApiKey`.
+`cursorApiKey` is always masked in settings responses. Explicit masked values such as `****` are
+rejected rather than replaced by a stored credential. Credentials are passed to the SDK through the
+`CURSOR_API_KEY` process environment, never command-line arguments or logs.
+
+`POST /system-settings/llm/cursor/validate` accepts `model` and an optional `credential`. It invokes
+the Cursor SDK with no built-in tools and no local or cloud workspace options. A successful response
+requires a completed SDK run; catalog membership alone is insufficient. `valid: true` and
+`valid: false, inconclusive: true` distinguish confirmation from timeout or interrupted/unconfirmed
+requests. Authentication, permission, unsupported-model, rate-limit, malformed-response, and
+unavailable-SDK failures are returned as secret-safe errors. The bounded inference request can incur
+Cursor charges.
+
+The container includes Python and `cursor-sdk==1.0.37`. `KUBEOPTIX_CURSOR_SDK_EXECUTABLE`,
+`KUBEOPTIX_CURSOR_SDK_HELPER`, and `KUBEOPTIX_CURSOR_TIMEOUT_SECONDS` can override the SDK runtime
+and timeout for local development or deployment.
+Live credential verification requires a Cursor account/API key and is intentionally not executed by
+automated tests; SDK interactions are covered with deterministic mocks.
 
 `POST /system-settings/llm/openai/validate-models` accepts `models` (1–20 unique IDs) and an
 optional `credential`. It sends one billable Chat Completions function-call request per model and

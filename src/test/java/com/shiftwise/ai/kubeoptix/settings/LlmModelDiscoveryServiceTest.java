@@ -35,6 +35,11 @@ class LlmModelDiscoveryServiceTest {
         try {
             LlmModelDiscoveryService service = new LlmModelDiscoveryService();
             service.objectMapper = new ObjectMapper();
+            service.cursorSdkService = new CursorSdkService();
+            service.cursorSdkService.objectMapper = new ObjectMapper();
+            service.cursorSdkService.sdkExecutable = "/bin/false";
+            service.cursorSdkService.sdkHelper = "unused";
+            service.cursorSdkService.timeoutSeconds = 5;
             service.openAiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
             service.xAiModelsUrl = service.openAiModelsUrl;
 
@@ -73,9 +78,8 @@ class LlmModelDiscoveryServiceTest {
 
             exception = assertThrows(LlmModelDiscoveryException.class,
                     () -> service.discover(LlmProvider.CURSOR, "test-key"));
-            assertEquals(400, exception.statusCode());
-            assertTrue(exception.getMessage().contains("Cursor model discovery is unavailable"));
-            assertTrue(exception.getMessage().contains("not assumed to be an OpenAI-compatible API"));
+            assertEquals(502, exception.statusCode());
+            assertTrue(exception.getMessage().contains("Cursor SDK"));
         } finally {
             server.stop(0);
         }

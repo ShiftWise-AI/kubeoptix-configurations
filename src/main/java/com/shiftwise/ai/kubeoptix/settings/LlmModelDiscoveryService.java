@@ -42,6 +42,9 @@ public class LlmModelDiscoveryService {
     @ConfigProperty(name = "kubeoptix.llm.xai.models-url", defaultValue = "https://api.x.ai/v1/models")
     String xAiModelsUrl;
 
+    @Inject
+    CursorSdkService cursorSdkService;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
@@ -55,6 +58,12 @@ public class LlmModelDiscoveryService {
         }
         if (credential == null || credential.isBlank()) {
             throw new LlmModelDiscoveryException(400, "credential must be provided or configured");
+        }
+        if (isMaskedCredential(credential)) {
+            throw new LlmModelDiscoveryException(400, "A raw credential is required; masked credentials cannot be used.");
+        }
+        if (provider == LlmProvider.CURSOR) {
+            return cursorSdkService.discoverModels(credential);
         }
 
         HttpRequest request;
@@ -78,8 +87,7 @@ public class LlmModelDiscoveryService {
                 case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
                         "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
                 case CURSOR -> throw new LlmModelDiscoveryException(400,
-                        "Cursor model discovery is unavailable; configure the Cursor model manually. "
-                                + "The existing Cursor integration is not assumed to be an OpenAI-compatible API.");
+                        "Cursor model discovery must use the Cursor SDK.");
                 case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
             };
         } catch (IllegalArgumentException exception) {
@@ -138,6 +146,11 @@ public class LlmModelDiscoveryService {
 
     private String separator(String url) {
         return url.contains("?") ? "&" : "?";
+    }
+
+    private boolean isMaskedCredential(String credential) {
+        String value = credential.trim();
+        return "****".equals(value) || "*".repeat(value.length()).equals(value);
     }
 
     List<String> parseModels(String body, LlmProvider provider) throws IOException {

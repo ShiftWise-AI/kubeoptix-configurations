@@ -32,10 +32,10 @@ class LlmProviderTest {
     }
 
     @Test
-    void cursorUsesManualModelContractWithoutDiscovery() {
+    void cursorUsesSdkDiscoveryContract() {
         LlmProviderCatalog catalog = LlmProviderCatalog.forProvider(LlmProvider.CURSOR);
 
-        assertFalse(catalog.discoveryAvailable());
+        assertTrue(catalog.discoveryAvailable());
         assertTrue(catalog.manualModelAllowed());
         assertTrue(catalog.examples().isEmpty());
         assertTrue(LlmProviderCatalog.all().stream()

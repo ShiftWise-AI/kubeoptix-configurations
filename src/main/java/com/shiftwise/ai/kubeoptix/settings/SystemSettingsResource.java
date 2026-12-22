@@ -55,6 +55,9 @@ public class SystemSettingsResource {
     @Inject
     XAiModelValidationService xAiModelValidationService;
 
+    @Inject
+    CursorSdkService cursorSdkService;
+
     @PUT
     @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
@@ -182,7 +185,6 @@ public class SystemSettingsResource {
         } catch (IllegalArgumentException exception) {
             throw new BadRequestException(exception.getMessage());
         }
-    }
 
     @POST
     @Path("/llm/models")
@@ -201,16 +203,46 @@ public class SystemSettingsResource {
         }
 
         String credential = request.credential();
-        if (credential == null || credential.isBlank()) {
-            SystemSettings settings = findSettings();
-            if (settings != null
-                    && (settings.llmProvider == null || settings.llmProvider == request.provider())) {
-                credential = settings.llmApiKey;
-            }
+        if (credential == null) {
+            credential = storedCredential(request.provider(), findSettings());
+        } else if (credential.isBlank() || isMaskedCredential(credential)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "A raw credential is required; masked credentials cannot be used."))
+                    .build();
         }
 
         try {
             return Response.ok(llmModelDiscoveryService.discover(request.provider(), credential)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode())
+                    .entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/cursor/validate")
+    @Operation(summary = "Validate a Cursor model",
+            description = "Runs a bounded Cursor SDK inference request. The request is potentially billable and uses no tools or workspace.")
+    @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
+            schema = @Schema(implementation = CursorModelValidationRequest.class)))
+    @APIResponse(responseCode = "200", description = "Confirmed or inconclusive Cursor SDK validation.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or credential.")
+    @APIResponse(responseCode = "502", description = "The Cursor SDK request failed.")
+    public Response validateCursorModel(CursorModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            credential = storedCursorCredential(findSettings());
+        } else if (credential.isBlank() || isMaskedCredential(credential)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "A raw Cursor credential is required; masked credentials cannot be used."))
+                    .build();
+        }
+        try {
+            return Response.ok(cursorSdkService.validateModel(request.model(), credential)).build();
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode())
                     .entity(Map.of("error", exception.getMessage())).build();
@@ -351,6 +383,35 @@ public class SystemSettingsResource {
 
     private static SystemSettings findSettings() {
         return SystemSettings.findAll().firstResult();
+    }
+
+    private static String storedCredential(LlmProvider provider, SystemSettings settings) {
+        if (settings == null) {
+            return null;
+        }
+        if (provider == LlmProvider.CURSOR) {
+            return storedCursorCredential(settings);
+        }
+        if (settings.llmProvider != null && settings.llmProvider == provider) {
+            return settings.llmApiKey;
+        }
+        return null;
+    }
+
+    private static String storedCursorCredential(SystemSettings settings) {
+        if (settings == null) {
+            return null;
+        }
+        if (settings.llmProvider == LlmProvider.CURSOR
+                && settings.llmApiKey != null && !settings.llmApiKey.isBlank()) {
+            return settings.llmApiKey;
+        }
+        return settings.cursorApiKey;
+    }
+
+    private static boolean isMaskedCredential(String credential) {
+        String value = credential.trim();
+        return "****".equals(value) || "*".repeat(value.length()).equals(value);
     }
 
     private static SystemSettings requiredSettings() {

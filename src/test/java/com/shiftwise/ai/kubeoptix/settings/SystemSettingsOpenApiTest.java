@@ -66,6 +66,7 @@ class SystemSettingsOpenApiTest {
                 .body(containsString("/system-settings/status"))
                 .body(containsString("/system-settings/llm/providers"))
                 .body(containsString("/system-settings/llm/models"))
+                .body(containsString("/system-settings/llm/cursor/validate"))
                 .body(containsString("Discover available LLM models"))
                 .body(containsString("/system-settings/runtime/llm"))
                 .body(containsString("Settings payload"))
@@ -86,16 +87,15 @@ class SystemSettingsOpenApiTest {
     }
 
     @Test
-    void cursorDiscoveryIsExplicitlyUnavailable() {
+    void cursorDiscoveryEndpointIsAdvertised() {
         given()
                 .contentType("application/json")
                 .body("{\"provider\":\"cursor\",\"credential\":\"test-key\"}")
                 .when().post("/system-settings/llm/models")
                 .then()
-                .statusCode(400)
+                .statusCode(502)
                 .contentType("application/json")
-                .body("error", containsString("Cursor model discovery is unavailable"))
-                .body("error", containsString("not assumed to be an OpenAI-compatible API"));
+                .body("error", not(containsString("test-key")));
     }
 
     @Test
