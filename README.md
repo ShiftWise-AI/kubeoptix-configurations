@@ -203,6 +203,11 @@ returns confirmed model IDs in `models`, the number `checked`, and the number `i
 Errors, timeouts, rate limits, and responses without the requested function call are inconclusive,
 not proof that a model is inactive. If omitted, the stored OpenAI credential is used.
 
+`POST /system-settings/llm/gemini/validate` accepts a `model` and an optional `credential`.
+It sends one potentially billable Gemini function-calling request and returns `valid` and
+`inconclusive`. If omitted, the stored Gemini credential is used; an explicitly empty
+credential is rejected.
+
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use
 OpenAI or any other provider. Select an explicit provider and model to complete migration.

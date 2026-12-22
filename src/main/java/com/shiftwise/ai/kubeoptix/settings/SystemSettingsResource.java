@@ -46,6 +46,9 @@ public class SystemSettingsResource {
     @Inject
     OpenAiModelsValidationService openAiModelsValidationService;
 
+    @Inject
+    GeminiModelValidationService geminiModelValidationService;
+
     @PUT
     @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
@@ -227,6 +230,31 @@ public class SystemSettingsResource {
         }
         try {
             return Response.ok(openAiModelsValidationService.validate(request.models(), credential)).build();
+        } catch (LlmModelDiscoveryException exception) {
+            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+        }
+    }
+
+    @POST
+    @Path("/llm/gemini/validate")
+    @Operation(summary = "Validate a Gemini model",
+            description = "Tests one model with a potentially billable generateContent function-calling request.")
+    @APIResponse(responseCode = "200", description = "Whether the function call was confirmed or inconclusive.")
+    @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
+    public Response validateGeminiModel(GeminiModelValidationRequest request) {
+        if (request == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
+        }
+        String credential = request.credential();
+        if (credential == null) {
+            SystemSettings settings = findSettings();
+            if (settings != null && settings.llmProvider == LlmProvider.GEMINI) {
+                credential = settings.llmApiKey;
+            }
+        }
+        try {
+            boolean valid = geminiModelValidationService.validate(request.model(), credential);
+            return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
         }
