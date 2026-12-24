@@ -1,5 +1,6 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.ws.rs.core.Response;
@@ -30,6 +31,16 @@ class LlmModelDiscoveryServiceTest {
             exchange.getResponseBody().write(response);
             exchange.close();
         });
+        server.createContext("/chat/completions", exchange -> {
+            JsonNode request = new ObjectMapper().readTree(exchange.getRequestBody());
+            String payload = request.path("model").asText().equals("gpt-4.1")
+                    ? "{\"choices\":[{\"message\":{\"tool_calls\":[{\"function\":{\"name\":\"availability_probe\"}}]}}]}"
+                    : "{\"choices\":[{\"message\":{\"content\":\"no tool call\"}}]}";
+            byte[] response = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
         server.start();
 
         try {
@@ -37,6 +48,10 @@ class LlmModelDiscoveryServiceTest {
             service.objectMapper = new ObjectMapper();
             service.openAiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
             service.xAiModelsUrl = service.openAiModelsUrl;
+            service.openAiModelsValidationService = new OpenAiModelsValidationService();
+            service.openAiModelsValidationService.objectMapper = service.objectMapper;
+            service.openAiModelsValidationService.chatCompletionsUrl =
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/chat/completions";
 
             assertEquals(List.of("gpt-4.1"), service.discover(LlmProvider.OPENAI, "test-key"));
 
@@ -76,6 +91,94 @@ class LlmModelDiscoveryServiceTest {
             assertEquals(400, exception.statusCode());
             assertTrue(exception.getMessage().contains("Cursor model discovery is unavailable"));
             assertTrue(exception.getMessage().contains("not assumed to be an OpenAI-compatible API"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void geminiDiscoveryFiltersMetadataAndRequiresAnAvailableFunctionCallingModel() throws Exception {
+        AtomicInteger validations = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models", exchange -> {
+            String payload = """
+                    {"models":[
+                      {"name":"models/gemini-good","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32768},
+                      {"name":"models/gemini-small","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32767},
+                      {"name":"models/gemini-embedding-001","supportedGenerationMethods":["generateContent"],"inputTokenLimit":65536},
+                      {"name":"models/gemini-old","supportedGenerationMethods":["generateMessage"],"inputTokenLimit":65536},
+                      {"name":"models/gemini-no-call","supportedGenerationMethods":["generateContent"],"inputTokenLimit":65536},
+                      {"name":"models/gemini-stale","supportedGenerationMethods":["generateContent"],"inputTokenLimit":65536}
+                    ]}
+                    """;
+            byte[] body = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/models/", exchange -> {
+            validations.incrementAndGet();
+            assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            String path = exchange.getRequestURI().getPath();
+            if (path.contains("gemini-stale")) {
+                exchange.sendResponseHeaders(404, -1);
+            } else {
+                String payload = path.contains("gemini-good")
+                        ? "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"availability_probe\"}}]}}]}"
+                        : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"no function call\"}]}}]}";
+                byte[] body = payload.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            ObjectMapper mapper = new ObjectMapper();
+            LlmModelDiscoveryService service = new LlmModelDiscoveryService();
+            service.objectMapper = mapper;
+            service.geminiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
+            service.geminiModelValidationService = new GeminiModelValidationService();
+            service.geminiModelValidationService.objectMapper = mapper;
+            service.geminiModelValidationService.modelsUrl = service.geminiModelsUrl;
+
+            assertEquals(List.of("gemini-good"), service.discover(LlmProvider.GEMINI, "test-key"));
+            assertEquals(3, validations.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void geminiHttp400RemainsAnUnverifiedDiscoveryFailureRatherThanAnIncompatibilityVerdict() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models", exchange -> {
+            byte[] body = """
+                    {"models":[{"name":"models/gemini-check","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32768}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/models/", exchange -> {
+            exchange.sendResponseHeaders(400, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ObjectMapper mapper = new ObjectMapper();
+            LlmModelDiscoveryService service = new LlmModelDiscoveryService();
+            service.objectMapper = mapper;
+            service.geminiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
+            service.geminiModelValidationService = new GeminiModelValidationService();
+            service.geminiModelValidationService.objectMapper = mapper;
+            service.geminiModelValidationService.modelsUrl = service.geminiModelsUrl;
+
+            LlmModelDiscoveryException exception = assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.discover(LlmProvider.GEMINI, "test-key"));
+            assertEquals(502, exception.statusCode());
+            assertEquals(400, exception.providerStatusCode());
+            assertTrue(exception.getMessage().contains("Compatibility could not be confirmed"));
         } finally {
             server.stop(0);
         }

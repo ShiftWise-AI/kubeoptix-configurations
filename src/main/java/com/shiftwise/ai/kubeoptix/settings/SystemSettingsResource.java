@@ -74,6 +74,7 @@ public class SystemSettingsResource {
         @APIResponse(responseCode = "200", description = "System settings saved or updated.", content = @Content(mediaType = MediaType.APPLICATION_JSON, schema = @Schema(implementation = SystemSettingsResponse.class)))
     public SystemSettingsResponse saveOrUpdate(SystemSettingsRequest request) {
         SystemSettings settings = findSettings();
+        validateLlmSelection(request, settings);
         if (settings == null) {
             settings = new SystemSettings();
             apply(request, settings);
@@ -98,6 +99,7 @@ public class SystemSettingsResource {
     @APIResponse(responseCode = "404", description = "System settings were not configured yet.")
     public SystemSettingsResponse update(SystemSettingsRequest request) {
         SystemSettings settings = requiredSettings();
+        validateLlmSelection(request, settings);
         merge(request, settings);
         return SystemSettingsResponse.from(settings);
     }
@@ -187,7 +189,8 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/models")
     @Operation(summary = "Discover available LLM models",
-            description = "Returns model IDs reported by the selected provider. Uses the supplied credential or the stored credential.")
+            description = "Returns models reported by the selected provider that are verified against the account with a function-calling request. "
+                    + "Verification requests may incur provider charges. Uses the supplied credential or stored credential.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
     @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
@@ -403,6 +406,64 @@ public class SystemSettingsResource {
         }
         settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
         applyCredential(request, settings);
+    }
+
+    void validateLlmSelection(SystemSettingsRequest request, SystemSettings settings) {
+        if (request == null) {
+            return;
+        }
+        LlmProvider provider = request.llmProvider() != null ? request.llmProvider()
+                : settings == null ? null : settings.llmProvider;
+        String model = request.llmModel() != null ? validateModel(request.llmModel())
+                : settings == null ? null : settings.llmModel;
+        boolean selectionChanged = settings == null
+                ? request.llmProvider() != null || request.llmModel() != null
+                : request.llmModel() != null
+                        || request.llmProvider() != null && request.llmProvider() != settings.llmProvider
+                        || request.llmApiKey() != null || request.llmCredentialAction() != null
+                        || request.llmBaseUrl() != null;
+        if (model == null || !selectionChanged) {
+            return;
+        }
+        if (provider == null || provider == LlmProvider.LEGACY) {
+            throw new BadRequestException("Select a supported LLM provider before saving a model.");
+        }
+
+        String credential = request.llmCredentialAction() == LlmCredentialAction.CLEAR
+                ? null
+                : request.llmApiKey() != null
+                        ? request.llmApiKey().isBlank() ? null : request.llmApiKey()
+                        : settings == null ? null : settings.llmApiKey;
+        if (credential == null || credential.isBlank()) {
+            throw new BadRequestException("A provider credential is required to verify the selected model.");
+        }
+
+        try {
+            boolean compatible = switch (provider) {
+                case OPENAI -> openAiModelsValidationService.validate(List.of(model), credential).models()
+                        .contains(model);
+                case GEMINI -> geminiModelValidationService.validate(model, credential);
+                case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
+                case XAI -> xAiModelValidationService.validate(model, credential);
+                case AZURE_OPENAI, CURSOR -> throw new BadRequestException(
+                        "Model verification is unavailable for " + provider.value()
+                                + "; select a provider with verified tool-calling support.");
+                case LEGACY -> false;
+            };
+            if (!compatible) {
+                throw new BadRequestException("The selected model did not confirm function-calling support. "
+                        + "Refresh the model list and select a verified model.");
+            }
+        } catch (LlmModelDiscoveryException exception) {
+            if (exception.providerStatusCode() == 404) {
+                throw new BadRequestException("The selected model is no longer available to this provider account. "
+                        + "Refresh the model list and select a verified model.");
+            }
+            throw new jakarta.ws.rs.WebApplicationException(Response.status(exception.statusCode())
+                    .entity(Map.of("error", "Could not verify the selected model. "
+                            + exception.getMessage()))
+                    .type(MediaType.APPLICATION_JSON).build());
+        }
     }
 
     private static void mergeLlm(SystemSettingsRequest request, SystemSettings settings) {

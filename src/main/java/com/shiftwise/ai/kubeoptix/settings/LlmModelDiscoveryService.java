@@ -42,6 +42,18 @@ public class LlmModelDiscoveryService {
     @ConfigProperty(name = "kubeoptix.llm.xai.models-url", defaultValue = "https://api.x.ai/v1/models")
     String xAiModelsUrl;
 
+    @Inject
+    OpenAiModelsValidationService openAiModelsValidationService;
+
+    @Inject
+    GeminiModelValidationService geminiModelValidationService;
+
+    @Inject
+    AnthropicModelValidationService anthropicModelValidationService;
+
+    @Inject
+    XAiModelValidationService xAiModelValidationService;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
@@ -95,7 +107,7 @@ public class LlmModelDiscoveryService {
                 return List.of();
             }
             try {
-                return parseModels(response.body(), provider);
+                return verifyModels(provider, parseModels(response.body(), provider), credential);
             } catch (IOException exception) {
                 throw new LlmModelDiscoveryException(502, "LLM provider returned an invalid model response.",
                         exception);
@@ -172,9 +184,70 @@ public class LlmModelDiscoveryService {
                 model = null;
             }
             if (model != null && !model.isBlank()) {
-                models.add(model.trim());
+                String normalized = model.trim();
+                if (provider != LlmProvider.GEMINI || supportsGeminiAnalyzer(item, normalized)) {
+                    models.add(normalized);
+                }
             }
         }
         return new ArrayList<>(models);
+    }
+
+    private List<String> verifyModels(LlmProvider provider, List<String> models, String credential) {
+        List<String> verified = new ArrayList<>();
+        if (provider == LlmProvider.OPENAI) {
+            for (int start = 0; start < models.size(); start += OpenAiModelsValidationService.MAX_MODELS) {
+                List<String> batch = models.subList(start,
+                        Math.min(start + OpenAiModelsValidationService.MAX_MODELS, models.size()));
+                verified.addAll(openAiModelsValidationService.validate(batch, credential).models());
+            }
+            return verified;
+        }
+
+        for (String model : models) {
+            try {
+                boolean compatible = switch (provider) {
+                    case GEMINI -> geminiModelValidationService.validate(model, credential);
+                    case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
+                    case XAI -> xAiModelValidationService.validate(model, credential);
+                    default -> false;
+                };
+                if (compatible) {
+                    verified.add(model);
+                }
+            } catch (LlmModelDiscoveryException exception) {
+                if (exception.providerStatusCode() == 404) {
+                    continue;
+                }
+                throw exception;
+            }
+        }
+        return verified;
+    }
+
+    private boolean supportsGeminiAnalyzer(JsonNode item, String model) {
+        String normalized = model.toLowerCase();
+        if (List.of("embedding", "aqa", "imagen", "veo", "tts", "audio", "whisper", "robotics")
+                .stream().anyMatch(normalized::contains)) {
+            return false;
+        }
+
+        JsonNode methods = item.path("supportedGenerationMethods");
+        if (!methods.isArray()) {
+            return false;
+        }
+        boolean supportsGeneration = false;
+        for (JsonNode method : methods) {
+            if ("generateContent".equals(method.asText())) {
+                supportsGeneration = true;
+                break;
+            }
+        }
+        if (!supportsGeneration) {
+            return false;
+        }
+
+        JsonNode inputTokenLimit = item.get("inputTokenLimit");
+        return inputTokenLimit == null || inputTokenLimit.isNumber() && inputTokenLimit.asInt() >= 32768;
     }
 }

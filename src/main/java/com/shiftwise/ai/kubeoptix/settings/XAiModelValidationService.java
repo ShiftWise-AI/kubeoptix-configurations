@@ -62,12 +62,13 @@ public class XAiModelValidationService {
                     .build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 429) {
-                throw new LlmModelDiscoveryException(429, "xAI quota or rate limit reached.");
+                throw new LlmModelDiscoveryException(429, 429, "xAI quota or rate limit reached.");
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502,
+                throw new LlmModelDiscoveryException(502, response.statusCode(),
                         "xAI validation failed with HTTP " + response.statusCode()
-                                + ". Check the credential, model and account.");
+                                + ". Compatibility could not be confirmed; check the credential, model, account, "
+                                + "endpoint and function-calling request.");
             }
             JsonNode root = objectMapper.readTree(response.body());
             if (root == null || !root.isObject()) {

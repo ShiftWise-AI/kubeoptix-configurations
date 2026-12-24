@@ -233,12 +233,26 @@ start_application_build() {
 
 get_application_image_id() {
   local kube_client="${1}"
+  local image_stream_tag=""
   local image_id=""
 
   if [[ "${kube_client}" == "oc" ]]; then
-    image_id="$(oc get istag "${APPLICATION_RELEASE_NAME}:latest" \
+    image_stream_tag="$(oc get buildconfig \
       --namespace "${NAMESPACE}" \
-      --output 'jsonpath={.image.metadata.name}' 2>/dev/null || true)"
+      --selector "app.kubernetes.io/instance=${APPLICATION_RELEASE_NAME}" \
+      --output 'jsonpath={.items[0].spec.output.to.name}' 2>/dev/null || true)"
+
+    if [[ -n "${image_stream_tag}" ]]; then
+      image_id="$(oc get istag "${image_stream_tag}" \
+        --namespace "${NAMESPACE}" \
+        --output 'jsonpath={.image.metadata.name}' 2>/dev/null || true)"
+    fi
+
+    if [[ -z "${image_id}" ]]; then
+      image_id="$(oc get istag "${APPLICATION_RELEASE_NAME}:latest" \
+        --namespace "${NAMESPACE}" \
+        --output 'jsonpath={.image.metadata.name}' 2>/dev/null || true)"
+    fi
 
     if [[ -z "${image_id}" ]]; then
       image_id="$(oc get is "${APPLICATION_RELEASE_NAME}" \

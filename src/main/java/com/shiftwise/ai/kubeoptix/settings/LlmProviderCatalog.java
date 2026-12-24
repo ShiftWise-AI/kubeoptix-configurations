@@ -24,8 +24,8 @@ public record LlmProviderCatalog(
                     List.of("claude-sonnet-4-20250514"));
             case XAI -> new LlmProviderCatalog(provider, true, true,
                     List.of("grok-3", "grok-3-mini"));
-            case AZURE_OPENAI -> new LlmProviderCatalog(provider, false, true, List.of());
-            case CURSOR -> new LlmProviderCatalog(provider, false, true, List.of());
+            case AZURE_OPENAI -> new LlmProviderCatalog(provider, false, false, List.of());
+            case CURSOR -> new LlmProviderCatalog(provider, false, false, List.of());
             case LEGACY -> new LlmProviderCatalog(provider, false, true, List.of());
         };
     }
