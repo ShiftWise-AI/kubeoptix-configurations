@@ -21,22 +21,22 @@ class LlmProviderTest {
     }
 
     @Test
-    void azureOpenAiAllowsManualDeploymentNamesWithoutCatalogDiscovery() {
+    void azureOpenAiDoesNotAllowUnverifiedManualDeploymentNames() {
         LlmProviderCatalog catalog = LlmProviderCatalog.forProvider(LlmProvider.AZURE_OPENAI);
 
         assertFalse(catalog.discoveryAvailable());
-        assertTrue(catalog.manualModelAllowed());
+        assertFalse(catalog.manualModelAllowed());
         assertTrue(catalog.examples().isEmpty());
         assertTrue(LlmProviderCatalog.all().stream()
                 .anyMatch(entry -> entry.provider() == LlmProvider.AZURE_OPENAI));
     }
 
     @Test
-    void cursorUsesManualModelContractWithoutDiscovery() {
+    void cursorDoesNotAllowUnverifiedManualModels() {
         LlmProviderCatalog catalog = LlmProviderCatalog.forProvider(LlmProvider.CURSOR);
 
         assertFalse(catalog.discoveryAvailable());
-        assertTrue(catalog.manualModelAllowed());
+        assertFalse(catalog.manualModelAllowed());
         assertTrue(catalog.examples().isEmpty());
         assertTrue(LlmProviderCatalog.all().stream()
                 .anyMatch(entry -> entry.provider() == LlmProvider.CURSOR));

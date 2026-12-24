@@ -40,9 +40,20 @@ class SystemSettingsOpenApiTest {
                     exchange.getResponseBody().write(body);
                     exchange.close();
                 });
+                server.createContext("/responses", exchange -> {
+                    String payload = """
+                            {"status":"completed","output":[{"type":"function_call","name":"availability_probe"}]}
+                            """;
+                    byte[] body = payload.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    exchange.close();
+                });
                 server.start();
-                return Map.of("kubeoptix.llm.xai.models-url",
-                        "http://127.0.0.1:" + server.getAddress().getPort() + "/models");
+                String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+                return Map.of(
+                        "kubeoptix.llm.xai.models-url", baseUrl + "/models",
+                        "kubeoptix.llm.xai.responses-url", baseUrl + "/responses");
             } catch (IOException exception) {
                 throw new UncheckedIOException(exception);
             }
