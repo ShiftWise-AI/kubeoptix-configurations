@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -103,6 +104,8 @@ class LlmModelDiscoveryServiceTest {
     void geminiDiscoveryFiltersMetadataAndRequiresAnAvailableFunctionCallingModel() throws Exception {
         AtomicInteger validations = new AtomicInteger();
         AtomicBoolean allUnavailable = new AtomicBoolean();
+        AtomicBoolean expireBudget = new AtomicBoolean();
+        AtomicLong time = new AtomicLong();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/models", exchange -> {
             String payload = """
@@ -125,6 +128,9 @@ class LlmModelDiscoveryServiceTest {
             validations.incrementAndGet();
             assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             String path = exchange.getRequestURI().getPath();
+            if (expireBudget.get() && path.contains("gemini-good")) {
+                time.set(java.time.Duration.ofSeconds(91).toNanos());
+            }
             if (allUnavailable.get()) {
                 exchange.sendResponseHeaders(503, -1);
             } else if (path.contains("gemini-stale")) {
@@ -165,13 +171,19 @@ class LlmModelDiscoveryServiceTest {
             allUnavailable.set(true);
             assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of(), 4),
                     service.discover(LlmProvider.GEMINI, "test-key"));
+
+            allUnavailable.set(false);
+            expireBudget.set(true);
+            service.nanoTime = time::get;
+            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of("gemini-good"), 3),
+                    service.discover(LlmProvider.GEMINI, "test-key"));
         } finally {
             server.stop(0);
         }
     }
 
     @Test
-    void geminiHttp400RemainsAnUnverifiedDiscoveryFailureRatherThanAnIncompatibilityVerdict() throws Exception {
+    void geminiHttp400IsInconclusiveRatherThanAnIncompatibilityVerdict() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/models", exchange -> {
             byte[] body = """
@@ -195,11 +207,51 @@ class LlmModelDiscoveryServiceTest {
             service.geminiModelValidationService.objectMapper = mapper;
             service.geminiModelValidationService.modelsUrl = service.geminiModelsUrl;
 
-            LlmModelDiscoveryException exception = assertThrows(LlmModelDiscoveryException.class,
-                    () -> service.discover(LlmProvider.GEMINI, "test-key"));
-            assertEquals(502, exception.statusCode());
-            assertEquals(400, exception.providerStatusCode());
-            assertTrue(exception.getMessage().contains("Compatibility could not be confirmed"));
+            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of(), 1),
+                    service.discover(LlmProvider.GEMINI, "test-key"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openAiDiscoveryCountsModelsNotStartedAfterVerificationBudget() throws Exception {
+        List<String> models = java.util.stream.IntStream.range(0, 21)
+                .mapToObj(index -> "model-" + index).toList();
+        AtomicInteger validations = new AtomicInteger();
+        AtomicInteger clockReads = new AtomicInteger();
+        ObjectMapper mapper = new ObjectMapper();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models", exchange -> {
+            byte[] body = mapper.writeValueAsBytes(Map.of("data", models));
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/chat", exchange -> {
+            validations.incrementAndGet();
+            byte[] body = """
+                    {"choices":[{"message":{"tool_calls":[{"function":{"name":"availability_probe"}}]}}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            LlmModelDiscoveryService service = new LlmModelDiscoveryService();
+            service.objectMapper = mapper;
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            service.openAiModelsUrl = base + "/models";
+            service.openAiModelsValidationService = new OpenAiModelsValidationService();
+            service.openAiModelsValidationService.objectMapper = mapper;
+            service.openAiModelsValidationService.chatCompletionsUrl = base + "/chat";
+            service.nanoTime = () -> clockReads.getAndIncrement() < 2
+                    ? 0 : java.time.Duration.ofSeconds(90).toNanos();
+
+            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(models.subList(0, 20), 1),
+                    service.discover(LlmProvider.OPENAI, "test-key"));
+            assertEquals(20, validations.get());
         } finally {
             server.stop(0);
         }

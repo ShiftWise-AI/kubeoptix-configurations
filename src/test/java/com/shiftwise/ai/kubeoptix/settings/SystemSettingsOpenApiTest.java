@@ -30,17 +30,25 @@ class SystemSettingsOpenApiTest {
                 server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
                 server.createContext("/models", exchange -> {
                     String authorization = exchange.getRequestHeaders().getFirst("Authorization");
-                    boolean success = "Bearer success-key".equals(authorization);
+                    boolean partial = "Bearer partial-key".equals(authorization);
+                    boolean success = "Bearer success-key".equals(authorization) || partial;
                     String error = "Bearer rejected-key".equals(authorization)
                             ? "{\"error\":\"Incorrect API key provided. You can obtain an API key from https://console.x.ai.\"}"
                             : "{\"error\":\"private\"}";
-                    byte[] body = (success ? "{\"data\":[{\"id\":\"grok-test\"}]}" : error)
+                    byte[] body = (partial ? "{\"data\":[{\"id\":\"grok-bad\"},{\"id\":\"grok-test\"}]}"
+                            : success ? "{\"data\":[{\"id\":\"grok-test\"}]}" : error)
                             .getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(success ? 200 : 400, body.length);
                     exchange.getResponseBody().write(body);
                     exchange.close();
                 });
                 server.createContext("/responses", exchange -> {
+                    String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    if (request.contains("\"grok-bad\"")) {
+                        exchange.sendResponseHeaders(400, -1);
+                        exchange.close();
+                        return;
+                    }
                     String payload = """
                             {"status":"completed","output":[{"type":"function_call","name":"availability_probe"}]}
                             """;
@@ -117,6 +125,12 @@ class SystemSettingsOpenApiTest {
                 .body("{\"provider\":\"xai\",\"credential\":\"success-key\"}")
                 .when().post("/system-settings/llm/models")
                 .then().statusCode(200).header("X-LLM-Discovery-Inconclusive", "0")
+                .body("[0]", equalTo("grok-test"));
+
+        given().contentType("application/json")
+                .body("{\"provider\":\"xai\",\"credential\":\"partial-key\"}")
+                .when().post("/system-settings/llm/models")
+                .then().statusCode(200).header("X-LLM-Discovery-Inconclusive", "1")
                 .body("[0]", equalTo("grok-test"));
 
         given().contentType("application/json")

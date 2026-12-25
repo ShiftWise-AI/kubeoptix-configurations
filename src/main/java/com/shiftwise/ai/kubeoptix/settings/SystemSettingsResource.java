@@ -9,6 +9,7 @@ import org.eclipse.microprofile.openapi.annotations.media.Schema;
 import org.eclipse.microprofile.openapi.annotations.parameters.RequestBody;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
+import org.jboss.logging.Logger;
 
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
@@ -36,6 +37,8 @@ import jakarta.inject.Inject;
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "System Settings", description = "Manage the single system settings record.")
 public class SystemSettingsResource {
+
+    private static final Logger LOG = Logger.getLogger(SystemSettingsResource.class);
 
     @Inject
     @ConfigProperty(name = "kubeoptix.internal.runtime-token", defaultValue = "disabled")
@@ -222,6 +225,8 @@ public class SystemSettingsResource {
                     .header("X-LLM-Discovery-Inconclusive", result.inconclusive())
                     .build();
         } catch (LlmModelDiscoveryException exception) {
+            LOG.warnf("Model discovery failed for provider %s: HTTP %d, provider HTTP %d",
+                    request.provider().value(), exception.statusCode(), exception.providerStatusCode());
             return Response.status(exception.statusCode())
                     .entity(Map.of("error", exception.getMessage())).build();
         }

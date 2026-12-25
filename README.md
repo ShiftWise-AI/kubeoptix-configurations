@@ -202,8 +202,10 @@ The request returns a JSON array of model IDs. `credential` is optional when the
 provider credential is already stored in system settings.
 The `X-LLM-Discovery-Inconclusive` response header counts models whose compatibility could
 not be confirmed. They are excluded from the array; retry discovery to check them again.
-For Gemini, Anthropic, and xAI, individual provider 5xx validation responses are counted
+For Gemini, Anthropic, and xAI, individual provider 400 and 5xx validation responses are counted
 as inconclusive. Responses without a confirmed function call are also counted as inconclusive.
+Verification stops starting new checks after 90 seconds; remaining models are counted as
+inconclusive. In-flight checks and the initial provider catalog request have separate timeouts.
 If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
 without exposing its response body or the credential. For the recognized xAI invalid-key error,
 the response also indicates that the API key was rejected.
