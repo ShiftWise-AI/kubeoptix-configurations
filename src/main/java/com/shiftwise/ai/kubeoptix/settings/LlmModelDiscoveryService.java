@@ -243,9 +243,14 @@ public class LlmModelDiscoveryService {
                     continue;
                 }
                 if (exception.providerStatusCode() == 400
-                        || exception.providerStatusCode() >= 500 && exception.providerStatusCode() < 600) {
-                    LOG.warnf("Model validation inconclusive for provider %s: provider HTTP %d",
-                            provider.value(), exception.providerStatusCode());
+                        || exception.providerStatusCode() >= 500 && exception.providerStatusCode() < 600
+                        || exception.getCause() instanceof IOException) {
+                    if (exception.providerStatusCode() == 0) {
+                        LOG.warnf("Model validation inconclusive for provider %s: I/O failure", provider.value());
+                    } else {
+                        LOG.warnf("Model validation inconclusive for provider %s: provider HTTP %d",
+                                provider.value(), exception.providerStatusCode());
+                    }
                     inconclusive++;
                     continue;
                 }

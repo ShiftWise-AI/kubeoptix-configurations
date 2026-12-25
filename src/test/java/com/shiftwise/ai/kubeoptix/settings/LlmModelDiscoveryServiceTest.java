@@ -177,6 +177,20 @@ class LlmModelDiscoveryServiceTest {
             service.nanoTime = time::get;
             assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of("gemini-good"), 3),
                     service.discover(LlmProvider.GEMINI, "test-key"));
+
+            service.nanoTime = System::nanoTime;
+            service.geminiModelValidationService = new GeminiModelValidationService() {
+                @Override
+                public boolean validate(String model, String credential) {
+                    if (model.equals("gemini-no-call")) {
+                        throw new LlmModelDiscoveryException(502, "Validation timed out",
+                                new java.net.http.HttpTimeoutException("timed out"));
+                    }
+                    return model.equals("gemini-good");
+                }
+            };
+            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of("gemini-good"), 3),
+                    service.discover(LlmProvider.GEMINI, "test-key"));
         } finally {
             server.stop(0);
         }
