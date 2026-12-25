@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.net.URI;
@@ -18,9 +19,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 @ApplicationScoped
 public class LlmModelDiscoveryService {
+
+    private static final Logger LOG = Logger.getLogger(LlmModelDiscoveryService.class);
+    private static final long VERIFICATION_BUDGET_NANOS = Duration.ofSeconds(90).toNanos();
 
     @Inject
     ObjectMapper objectMapper;
@@ -57,8 +62,11 @@ public class LlmModelDiscoveryService {
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+    LongSupplier nanoTime = System::nanoTime;
 
-    public List<String> discover(LlmProvider provider, String credential) {
+    public record DiscoveryResult(List<String> models, int inconclusive) {}
+
+    public DiscoveryResult discover(LlmProvider provider, String credential) {
         if (provider == null) {
             throw new LlmModelDiscoveryException(400, "provider must be provided");
         }
@@ -101,10 +109,10 @@ public class LlmModelDiscoveryService {
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502, providerError(provider, response));
+                throw new LlmModelDiscoveryException(502, response.statusCode(), providerError(provider, response));
             }
             if (response.body() == null || response.body().isBlank()) {
-                return List.of();
+                return new DiscoveryResult(List.of(), 0);
             }
             try {
                 return verifyModels(provider, parseModels(response.body(), provider), credential);
@@ -193,18 +201,31 @@ public class LlmModelDiscoveryService {
         return new ArrayList<>(models);
     }
 
-    private List<String> verifyModels(LlmProvider provider, List<String> models, String credential) {
+    private DiscoveryResult verifyModels(LlmProvider provider, List<String> models, String credential) {
         List<String> verified = new ArrayList<>();
+        int inconclusive = 0;
+        long startTime = nanoTime.getAsLong();
         if (provider == LlmProvider.OPENAI) {
             for (int start = 0; start < models.size(); start += OpenAiModelsValidationService.MAX_MODELS) {
+                if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
+                    inconclusive += models.size() - start;
+                    break;
+                }
                 List<String> batch = models.subList(start,
                         Math.min(start + OpenAiModelsValidationService.MAX_MODELS, models.size()));
-                verified.addAll(openAiModelsValidationService.validate(batch, credential).models());
+                OpenAiModelsValidationResponse result = openAiModelsValidationService.validate(batch, credential);
+                verified.addAll(result.models());
+                inconclusive += result.inconclusive();
             }
-            return verified;
+            return new DiscoveryResult(verified, inconclusive);
         }
 
-        for (String model : models) {
+        for (int index = 0; index < models.size(); index++) {
+            if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
+                inconclusive += models.size() - index;
+                break;
+            }
+            String model = models.get(index);
             try {
                 boolean compatible = switch (provider) {
                     case GEMINI -> geminiModelValidationService.validate(model, credential);
@@ -214,15 +235,29 @@ public class LlmModelDiscoveryService {
                 };
                 if (compatible) {
                     verified.add(model);
+                } else {
+                    inconclusive++;
                 }
             } catch (LlmModelDiscoveryException exception) {
                 if (exception.providerStatusCode() == 404) {
                     continue;
                 }
+                if (exception.providerStatusCode() == 400
+                        || exception.providerStatusCode() >= 500 && exception.providerStatusCode() < 600
+                        || exception.getCause() instanceof IOException) {
+                    if (exception.providerStatusCode() == 0) {
+                        LOG.warnf("Model validation inconclusive for provider %s: I/O failure", provider.value());
+                    } else {
+                        LOG.warnf("Model validation inconclusive for provider %s: provider HTTP %d",
+                                provider.value(), exception.providerStatusCode());
+                    }
+                    inconclusive++;
+                    continue;
+                }
                 throw exception;
             }
         }
-        return verified;
+        return new DiscoveryResult(verified, inconclusive);
     }
 
     private boolean supportsGeminiAnalyzer(JsonNode item, String model) {

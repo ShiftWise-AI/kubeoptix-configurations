@@ -2,7 +2,9 @@ package com.shiftwise.ai.kubeoptix.settings;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.eclipse.microprofile.openapi.annotations.media.Schema;
+import org.eclipse.microprofile.openapi.annotations.enums.SchemaType;
 
 @JsonIgnoreProperties(ignoreUnknown = false)
 public record SystemSettingsRequest(
@@ -31,7 +33,10 @@ public record SystemSettingsRequest(
         @Schema(description = "Settings activation status.", example = "active", enumeration = { "active", "inactive" })
         SettingsStatus status,
         @Schema(description = "Default extraction method.", example = "llm", enumeration = { "ml", "llm" })
-        ExtractionMethod defaultExtractionMethod) {
+        ExtractionMethod defaultExtractionMethod,
+        @Schema(implementation = Boolean.class, type = SchemaType.BOOLEAN, description = "Anonymize application logs after collection. Omitted or null preserves the saved value; defaults to true on creation.",
+                defaultValue = "true", example = "true")
+        JsonNode anonymizeApplicationLogs) {
 
     public SystemSettingsRequest(
             String language,
@@ -42,6 +47,6 @@ public record SystemSettingsRequest(
             SettingsStatus status,
             ExtractionMethod defaultExtractionMethod) {
         this(language, cursorApiKey, cursorModel, llmApiKey, llmModel, null, null, null, status,
-                defaultExtractionMethod);
+                defaultExtractionMethod, null);
     }
 }

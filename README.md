@@ -155,6 +155,17 @@ The `/costumers-list` path retains the spelling used by the current API implemen
 curl --fail http://localhost:8000/system-settings
 ```
 
+### Application log anonymization
+
+`anonymizeApplicationLogs` controls anonymization of application logs after collection. It defaults
+to `true` for new and existing settings. `GET /system-settings` returns the saved boolean.
+`PUT` and `PATCH` accept a boolean; omission or `null` preserves the saved value, or defaults to
+`true` when `PUT` creates the settings. Other types are rejected. Changes apply to collections
+started after the update is persisted and do not disable independent sanitization.
+
+Update the configurations service before its consumers so existing installations receive the
+database column and its protective default before consumers use the setting.
+
 ### Multi-provider LLM settings
 
 The settings record has one active provider: `openai`, `gemini`, `anthropic`, `xai`,
@@ -189,6 +200,13 @@ curl --fail -X POST http://localhost:8000/system-settings/llm/models \
 
 The request returns a JSON array of model IDs. `credential` is optional when the matching
 provider credential is already stored in system settings.
+The `X-LLM-Discovery-Inconclusive` response header counts models whose compatibility could
+not be confirmed. They are excluded from the array; retry discovery to check them again.
+For Gemini, Anthropic, and xAI, individual provider 400 and 5xx validation responses are counted
+as inconclusive, as are individual validation I/O failures. Responses without a confirmed function
+call are also counted as inconclusive.
+Verification stops starting new checks after 90 seconds; remaining models are counted as
+inconclusive. In-flight checks and the initial provider catalog request have separate timeouts.
 If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
 without exposing its response body or the credential. For the recognized xAI invalid-key error,
 the response also indicates that the API key was rejected.
