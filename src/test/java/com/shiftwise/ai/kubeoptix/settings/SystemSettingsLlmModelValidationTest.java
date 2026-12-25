@@ -80,6 +80,6 @@ class SystemSettingsLlmModelValidationTest {
 
     private static SystemSettingsRequest request(
             LlmProvider provider, String model, String credential, LlmCredentialAction action) {
-        return new SystemSettingsRequest(null, null, null, credential, model, null, provider, action, null, null);
+        return new SystemSettingsRequest(null, null, null, credential, model, null, provider, action, null, null, null);
     }
 }

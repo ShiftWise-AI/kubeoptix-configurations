@@ -69,7 +69,7 @@ class SystemSettingsOpenApiTest {
 
     @Test
     void openApiContainsSystemSettingsEndpoints() {
-        given()
+        given().accept("application/json")
                 .when().get("/q/openapi")
                 .then()
                 .statusCode(200)
@@ -81,7 +81,9 @@ class SystemSettingsOpenApiTest {
                 .body(containsString("/system-settings/runtime/llm"))
                 .body(containsString("Settings payload"))
                 .body(containsString("azure_openai"))
-                .body(containsString("cursor"));
+                .body(containsString("cursor"))
+                .body("components.schemas.SystemSettingsRequest.properties.anonymizeApplicationLogs.type", equalTo("boolean"))
+                .body("components.schemas.SystemSettingsResponse.properties.anonymizeApplicationLogs.type", equalTo("boolean"));
     }
 
     @Test

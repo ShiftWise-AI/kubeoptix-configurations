@@ -50,6 +50,10 @@ public class SystemSettings extends PanacheEntityBase {
     @Column(name = "default_extraction_method")
     public ExtractionMethod defaultExtractionMethod = ExtractionMethod.ML;
 
+    @Column(name = "anonymize_application_logs", nullable = false,
+            columnDefinition = "boolean default true not null")
+    public boolean anonymizeApplicationLogs = true;
+
     // Raw image bytes, stored as bytea in PostgreSQL.
     @Column(name = "logo")
     public byte[] logo;

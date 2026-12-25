@@ -1,5 +1,6 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.enums.SchemaType;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
@@ -73,6 +74,7 @@ public class SystemSettingsResource {
                         """)))
         @APIResponse(responseCode = "200", description = "System settings saved or updated.", content = @Content(mediaType = MediaType.APPLICATION_JSON, schema = @Schema(implementation = SystemSettingsResponse.class)))
     public SystemSettingsResponse saveOrUpdate(SystemSettingsRequest request) {
+        validateAnonymizeApplicationLogs(request);
         SystemSettings settings = findSettings();
         validateLlmSelection(request, settings);
         if (settings == null) {
@@ -98,6 +100,7 @@ public class SystemSettingsResource {
     @APIResponse(responseCode = "200", description = "System settings updated.", content = @Content(mediaType = MediaType.APPLICATION_JSON, schema = @Schema(implementation = SystemSettingsResponse.class)))
     @APIResponse(responseCode = "404", description = "System settings were not configured yet.")
     public SystemSettingsResponse update(SystemSettingsRequest request) {
+        validateAnonymizeApplicationLogs(request);
         SystemSettings settings = requiredSettings();
         validateLlmSelection(request, settings);
         merge(request, settings);
@@ -376,6 +379,7 @@ public class SystemSettingsResource {
         settings.status = request.status() == null ? SettingsStatus.ACTIVE : request.status();
         settings.defaultExtractionMethod = request.defaultExtractionMethod() == null ? ExtractionMethod.ML
                 : request.defaultExtractionMethod();
+        applyAnonymizeApplicationLogs(request, settings);
     }
 
     private static void merge(SystemSettingsRequest request, SystemSettings settings) {
@@ -394,6 +398,23 @@ public class SystemSettingsResource {
         }
         if (request.defaultExtractionMethod() != null) {
             settings.defaultExtractionMethod = request.defaultExtractionMethod();
+        }
+        applyAnonymizeApplicationLogs(request, settings);
+    }
+
+    private static void validateAnonymizeApplicationLogs(SystemSettingsRequest request) {
+        JsonNode value = request.anonymizeApplicationLogs();
+        if (value != null && !value.isNull() && !value.isBoolean()) {
+            throw new jakarta.ws.rs.WebApplicationException(Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "anonymizeApplicationLogs must be a boolean or null"))
+                    .build());
+        }
+    }
+
+    private static void applyAnonymizeApplicationLogs(SystemSettingsRequest request, SystemSettings settings) {
+        JsonNode value = request.anonymizeApplicationLogs();
+        if (value != null && !value.isNull()) {
+            settings.anonymizeApplicationLogs = value.booleanValue();
         }
     }
 
