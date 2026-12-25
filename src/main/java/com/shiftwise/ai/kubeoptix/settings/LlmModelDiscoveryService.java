@@ -58,7 +58,9 @@ public class LlmModelDiscoveryService {
             .connectTimeout(Duration.ofSeconds(10))
             .build();
 
-    public List<String> discover(LlmProvider provider, String credential) {
+    public record DiscoveryResult(List<String> models, int inconclusive) {}
+
+    public DiscoveryResult discover(LlmProvider provider, String credential) {
         if (provider == null) {
             throw new LlmModelDiscoveryException(400, "provider must be provided");
         }
@@ -104,7 +106,7 @@ public class LlmModelDiscoveryService {
                 throw new LlmModelDiscoveryException(502, providerError(provider, response));
             }
             if (response.body() == null || response.body().isBlank()) {
-                return List.of();
+                return new DiscoveryResult(List.of(), 0);
             }
             try {
                 return verifyModels(provider, parseModels(response.body(), provider), credential);
@@ -193,15 +195,18 @@ public class LlmModelDiscoveryService {
         return new ArrayList<>(models);
     }
 
-    private List<String> verifyModels(LlmProvider provider, List<String> models, String credential) {
+    private DiscoveryResult verifyModels(LlmProvider provider, List<String> models, String credential) {
         List<String> verified = new ArrayList<>();
+        int inconclusive = 0;
         if (provider == LlmProvider.OPENAI) {
             for (int start = 0; start < models.size(); start += OpenAiModelsValidationService.MAX_MODELS) {
                 List<String> batch = models.subList(start,
                         Math.min(start + OpenAiModelsValidationService.MAX_MODELS, models.size()));
-                verified.addAll(openAiModelsValidationService.validate(batch, credential).models());
+                OpenAiModelsValidationResponse result = openAiModelsValidationService.validate(batch, credential);
+                verified.addAll(result.models());
+                inconclusive += result.inconclusive();
             }
-            return verified;
+            return new DiscoveryResult(verified, inconclusive);
         }
 
         for (String model : models) {
@@ -214,15 +219,21 @@ public class LlmModelDiscoveryService {
                 };
                 if (compatible) {
                     verified.add(model);
+                } else {
+                    inconclusive++;
                 }
             } catch (LlmModelDiscoveryException exception) {
                 if (exception.providerStatusCode() == 404) {
                     continue;
                 }
+                if (exception.providerStatusCode() >= 500 && exception.providerStatusCode() < 600) {
+                    inconclusive++;
+                    continue;
+                }
                 throw exception;
             }
         }
-        return verified;
+        return new DiscoveryResult(verified, inconclusive);
     }
 
     private boolean supportsGeminiAnalyzer(JsonNode item, String model) {

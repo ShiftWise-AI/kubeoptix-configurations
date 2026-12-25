@@ -116,7 +116,8 @@ class SystemSettingsOpenApiTest {
         given().contentType("application/json")
                 .body("{\"provider\":\"xai\",\"credential\":\"success-key\"}")
                 .when().post("/system-settings/llm/models")
-                .then().statusCode(200).body("[0]", equalTo("grok-test"));
+                .then().statusCode(200).header("X-LLM-Discovery-Inconclusive", "0")
+                .body("[0]", equalTo("grok-test"));
 
         given().contentType("application/json")
                 .body("{\"provider\":\"xai\",\"credential\":\"invalid-key\"}")

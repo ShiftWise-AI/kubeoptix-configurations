@@ -200,6 +200,10 @@ curl --fail -X POST http://localhost:8000/system-settings/llm/models \
 
 The request returns a JSON array of model IDs. `credential` is optional when the matching
 provider credential is already stored in system settings.
+The `X-LLM-Discovery-Inconclusive` response header counts models whose compatibility could
+not be confirmed. They are excluded from the array; retry discovery to check them again.
+For Gemini, Anthropic, and xAI, individual provider 5xx validation responses are counted
+as inconclusive. Responses without a confirmed function call are also counted as inconclusive.
 If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
 without exposing its response body or the credential. For the recognized xAI invalid-key error,
 the response also indicates that the API key was rejected.

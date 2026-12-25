@@ -216,7 +216,11 @@ public class SystemSettingsResource {
         }
 
         try {
-            return Response.ok(llmModelDiscoveryService.discover(request.provider(), credential)).build();
+            LlmModelDiscoveryService.DiscoveryResult result =
+                    llmModelDiscoveryService.discover(request.provider(), credential);
+            return Response.ok(result.models())
+                    .header("X-LLM-Discovery-Inconclusive", result.inconclusive())
+                    .build();
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode())
                     .entity(Map.of("error", exception.getMessage())).build();
