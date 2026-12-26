@@ -30,12 +30,15 @@ class XAiModelValidationServiceTest {
             assertFalse(request.path("store").asBoolean(true));
             requests.incrementAndGet();
             String model = request.path("model").asText();
-            int status = model.equals("rate-limited") ? 429 : model.equals("forbidden") ? 403 : 200;
+            int status = model.equals("rate-limited") ? 429 : model.equals("forbidden") ? 403
+                    : model.equals("bad-key") ? 400 : 200;
             String response = model.equals("working") ? """
                     {"status":"completed","output":[{"type":"function_call","name":"availability_probe","arguments":"{\\"status\\":\\"ok\\"}"}]}
                     """ : model.equals("incomplete") ? """
                     {"status":"incomplete","output":[{"type":"function_call","name":"availability_probe"}]}
-                    """ : model.equals("malformed") ? "not-json" : """
+                    """ : model.equals("malformed") ? "not-json"
+                    : model.equals("bad-key")
+                    ? "{\"error\":\"Incorrect API key provided. You can obtain an API key from https://console.x.ai.\"}" : """
                     {"status":"completed","output":[{"type":"message"}]}
                     """;
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
@@ -58,6 +61,7 @@ class XAiModelValidationServiceTest {
                     () -> service.validate("forbidden", "test-key")).statusCode());
             assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
                     () -> service.validate("malformed", "test-key")).statusCode());
+            assertThrows(LlmAuthenticationException.class, () -> service.validate("bad-key", "test-key"));
 
             SystemSettingsResource resource = new SystemSettingsResource();
             resource.xAiModelValidationService = service;
@@ -66,7 +70,7 @@ class XAiModelValidationServiceTest {
             Response inconclusive = resource.validateXAiModel(new XAiModelValidationRequest("no-call", "test-key"));
             assertEquals(Map.of("valid", false, "inconclusive", true), inconclusive.getEntity());
             assertEquals(400, resource.validateXAiModel(new XAiModelValidationRequest("working", "")).getStatus());
-            assertEquals(8, requests.get());
+            assertEquals(9, requests.get());
         } finally {
             server.stop(0);
         }

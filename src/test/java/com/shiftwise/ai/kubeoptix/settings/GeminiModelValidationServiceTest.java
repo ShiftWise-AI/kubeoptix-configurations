@@ -30,10 +30,12 @@ class GeminiModelValidationServiceTest {
             assertEquals("ANY", request.path("toolConfig").path("functionCallingConfig").path("mode").asText());
             requests.incrementAndGet();
             String path = exchange.getRequestURI().getPath();
-            int status = path.contains("rate-limited") ? 429 : path.contains("forbidden") ? 403 : 200;
+            int status = path.contains("rate-limited") ? 429 : path.contains("forbidden") ? 403
+                    : path.contains("bad-key") ? 400 : 200;
             String response = path.contains("working") ? """
                     {"candidates":[{"content":{"parts":[{"functionCall":{"name":"availability_probe","args":{"status":"ok"}}}]}}]}
-                    """ : path.contains("malformed") ? "not-json" : """
+                    """ : path.contains("malformed") ? "not-json"
+                    : path.contains("bad-key") ? "{\"error\":{\"details\":[{\"reason\":\"API_KEY_INVALID\"}]}}" : """
                     {"candidates":[{"content":{"parts":[{"text":"no function call"}]}}]}
                     """;
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
@@ -55,6 +57,7 @@ class GeminiModelValidationServiceTest {
                     () -> service.validate("forbidden", "test-key")).statusCode());
             assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
                     () -> service.validate("malformed", "test-key")).statusCode());
+            assertThrows(LlmAuthenticationException.class, () -> service.validate("bad-key", "test-key"));
 
             SystemSettingsResource resource = new SystemSettingsResource();
             resource.geminiModelValidationService = service;
@@ -64,7 +67,7 @@ class GeminiModelValidationServiceTest {
             Response inconclusive = resource.validateGeminiModel(new GeminiModelValidationRequest("no-call", "test-key"));
             assertEquals(Map.of("valid", false, "inconclusive", true), inconclusive.getEntity());
             assertEquals(400, resource.validateGeminiModel(new GeminiModelValidationRequest("working", "")).getStatus());
-            assertEquals(7, requests.get());
+            assertEquals(8, requests.get());
         } finally {
             server.stop(0);
         }

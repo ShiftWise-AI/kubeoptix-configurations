@@ -196,14 +196,39 @@ public class SystemSettingsResource {
     @Path("/llm/models")
     @Operation(summary = "Discover available LLM models",
             description = "Returns models reported by the selected provider that are verified against the account with a function-calling request. "
-                    + "Verification requests may incur provider charges. Uses the supplied credential or stored credential.")
+                    + "Verification requests may incur provider charges. Uses the supplied credential or stored credential. "
+                    + "X-LLM-Discovery-Inconclusive counts checks that could not confirm compatibility and models not started "
+                    + "within the verification budget. An empty array does not establish that discovery was complete.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
     @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(type = SchemaType.ARRAY, implementation = String.class)))
     @APIResponse(responseCode = "400", description = "Invalid provider or missing credential.")
     @APIResponse(responseCode = "502", description = "The provider discovery request failed.")
+    @APIResponse(responseCode = "504", description = "The provider catalog exceeded the discovery deadline.")
     public Response discoverLlmModels(LlmModelDiscoveryRequest request) {
+        return discoverLlmModels(request, false);
+    }
+
+    @POST
+    @Path("/llm/models/details")
+    @Operation(summary = "Discover available LLM models with details",
+            description = "Returns confirmed models and separate counts for attempted, inconclusive and not-started "
+                    + "checks. State is complete, partial or unconfirmed; reason is deadline, empty_catalog, "
+                    + "no_confirmation, inconclusive_checks or null. Verification may incur provider charges.")
+    @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
+            schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
+    @APIResponse(responseCode = "200", description = "Detailed discovery result.",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON,
+                    schema = @Schema(implementation = LlmModelDiscoveryDetailsResponse.class)))
+    @APIResponse(responseCode = "400", description = "Invalid provider or missing credential.")
+    @APIResponse(responseCode = "502", description = "The provider discovery request failed.")
+    @APIResponse(responseCode = "504", description = "The provider catalog exceeded the discovery deadline.")
+    public Response discoverLlmModelsWithDetails(LlmModelDiscoveryRequest request) {
+        return discoverLlmModels(request, true);
+    }
+
+    private Response discoverLlmModels(LlmModelDiscoveryRequest request, boolean detailed) {
         if (request == null || request.provider() == null) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", "provider must be provided")).build();
@@ -212,24 +237,43 @@ public class SystemSettingsResource {
         String credential = request.credential();
         if (credential == null || credential.isBlank()) {
             SystemSettings settings = findSettings();
-            if (settings != null
-                    && (settings.llmProvider == null || settings.llmProvider == request.provider())) {
-                credential = settings.llmApiKey;
-            }
+            credential = storedCredentialForProvider(settings, request.provider());
         }
 
         try {
             LlmModelDiscoveryService.DiscoveryResult result =
                     llmModelDiscoveryService.discover(request.provider(), credential);
-            return Response.ok(result.models())
+            Object entity = detailed ? LlmModelDiscoveryDetailsResponse.from(request.provider(), result)
+                    : result.models();
+            return Response.ok(entity)
                     .header("X-LLM-Discovery-Inconclusive", result.inconclusive())
                     .build();
         } catch (LlmModelDiscoveryException exception) {
-            LOG.warnf("Model discovery failed for provider %s: HTTP %d, provider HTTP %d",
-                    request.provider().value(), exception.statusCode(), exception.providerStatusCode());
-            return Response.status(exception.statusCode())
-                    .entity(Map.of("error", exception.getMessage())).build();
+            if (exception.providerStatusCode() == 0) {
+                LOG.warnf("Model discovery failed for provider %s: HTTP %d, no provider status",
+                        request.provider().value(), exception.statusCode());
+            } else {
+                LOG.warnf("Model discovery failed for provider %s: HTTP %d, provider HTTP %d",
+                        request.provider().value(), exception.statusCode(), exception.providerStatusCode());
+            }
+            return llmError(exception);
         }
+    }
+
+    private Response llmError(LlmModelDiscoveryException exception) {
+        Map<String, Object> error = new java.util.LinkedHashMap<>();
+        error.put("error", exception.getMessage());
+        error.put("category", exception.category());
+        if (exception.providerStatusCode() != 0) {
+            error.put("providerStatus", exception.providerStatusCode());
+        }
+
+        return Response.status(exception.statusCode()).entity(error).build();
+    }
+
+    static String storedCredentialForProvider(SystemSettings settings, LlmProvider provider) {
+        return settings != null && settings.llmProvider != null && settings.llmProvider == provider
+                ? settings.llmApiKey : null;
     }
 
     @POST
@@ -252,7 +296,7 @@ public class SystemSettingsResource {
         try {
             return Response.ok(openAiModelsValidationService.validate(request.models(), credential)).build();
         } catch (LlmModelDiscoveryException exception) {
-            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+            return llmError(exception);
         }
     }
 
@@ -277,7 +321,7 @@ public class SystemSettingsResource {
             boolean valid = geminiModelValidationService.validate(request.model(), credential);
             return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
         } catch (LlmModelDiscoveryException exception) {
-            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+            return llmError(exception);
         }
     }
 
@@ -302,7 +346,7 @@ public class SystemSettingsResource {
             boolean valid = anthropicModelValidationService.validate(request.model(), credential);
             return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
         } catch (LlmModelDiscoveryException exception) {
-            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+            return llmError(exception);
         }
     }
 
@@ -327,7 +371,7 @@ public class SystemSettingsResource {
             boolean valid = xAiModelValidationService.validate(request.model(), credential);
             return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
         } catch (LlmModelDiscoveryException exception) {
-            return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
+            return llmError(exception);
         }
     }
 
@@ -463,7 +507,7 @@ public class SystemSettingsResource {
                 ? null
                 : request.llmApiKey() != null
                         ? request.llmApiKey().isBlank() ? null : request.llmApiKey()
-                        : settings == null ? null : settings.llmApiKey;
+                        : storedCredentialForProvider(settings, provider);
         if (credential == null || credential.isBlank()) {
             throw new BadRequestException("A provider credential is required to verify the selected model.");
         }
@@ -486,8 +530,8 @@ public class SystemSettingsResource {
             }
         } catch (LlmModelDiscoveryException exception) {
             if (exception.providerStatusCode() == 404) {
-                throw new BadRequestException("The selected model is no longer available to this provider account. "
-                        + "Refresh the model list and select a verified model.");
+                throw new BadRequestException("The selected model could not be verified. "
+                        + "Check the provider endpoint, model and account, then retry.");
             }
             throw new jakarta.ws.rs.WebApplicationException(Response.status(exception.statusCode())
                     .entity(Map.of("error", "Could not verify the selected model. "

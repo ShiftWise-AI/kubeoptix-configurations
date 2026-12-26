@@ -30,4 +30,24 @@ public class LlmModelDiscoveryException extends RuntimeException {
     public int providerStatusCode() {
         return providerStatusCode;
     }
+
+    public String category() {
+        if (this instanceof LlmAuthenticationException || providerStatusCode == 401 || providerStatusCode == 403) {
+            return "authentication";
+        }
+        if (statusCode == 504 || getCause() instanceof java.net.http.HttpTimeoutException) {
+            return "timeout";
+        }
+        if (providerStatusCode == 429) {
+            return "quota";
+        }
+        if (getCause() instanceof com.fasterxml.jackson.core.JsonProcessingException
+                || statusCode == 502 && providerStatusCode == 0 && getCause() == null) {
+            return "invalid_response";
+        }
+        if (statusCode == 400 && providerStatusCode == 0) {
+            return "configuration";
+        }
+        return providerStatusCode == 0 ? "transport" : "provider";
+    }
 }

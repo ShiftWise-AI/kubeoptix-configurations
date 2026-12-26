@@ -64,6 +64,9 @@ public class XAiModelValidationService {
             if (response.statusCode() == 429) {
                 throw new LlmModelDiscoveryException(429, 429, "xAI quota or rate limit reached.");
             }
+            if (response.statusCode() == 400 && invalidApiKey(objectMapper, response.body())) {
+                throw new LlmAuthenticationException(400, "The xAI API key was rejected.");
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new LlmModelDiscoveryException(502, response.statusCode(),
                         "xAI validation failed with HTTP " + response.statusCode()
@@ -81,6 +84,7 @@ public class XAiModelValidationService {
                             && "availability_probe".equals(item.path("name").asText())) {
                         return true;
                     }
+
                 }
             }
             return false;
@@ -91,6 +95,17 @@ public class XAiModelValidationService {
             throw new LlmModelDiscoveryException(502, "xAI validation was interrupted.", exception);
         } catch (IOException exception) {
             throw new LlmModelDiscoveryException(502, "xAI validation failed or returned an invalid response.", exception);
+        }
+    }
+
+    static boolean invalidApiKey(ObjectMapper mapper, String body) {
+        if (body == null) return false;
+        try {
+            JsonNode error = mapper.readTree(body);
+            return error != null && "Incorrect API key provided. You can obtain an API key from https://console.x.ai."
+                    .equals(error.path("error").asText());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+            return false;
         }
     }
 }

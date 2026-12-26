@@ -65,6 +65,9 @@ public class GeminiModelValidationService {
             if (response.statusCode() == 429) {
                 throw new LlmModelDiscoveryException(429, 429, "Gemini quota or rate limit reached.");
             }
+            if (response.statusCode() == 400 && invalidApiKey(objectMapper, response.body())) {
+                throw new LlmAuthenticationException(400, "The Gemini API key was rejected.");
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new LlmModelDiscoveryException(502, response.statusCode(),
                         "Gemini validation failed with HTTP " + response.statusCode()
@@ -86,8 +89,10 @@ public class GeminiModelValidationService {
                             if ("availability_probe".equals(part.path("functionCall").path("name").asText())) {
                                 return true;
                             }
+
                         }
                     }
+
                 }
             }
             return false;
@@ -99,5 +104,20 @@ public class GeminiModelValidationService {
         } catch (IOException exception) {
             throw new LlmModelDiscoveryException(502, "Gemini validation failed or returned an invalid response.", exception);
         }
+    }
+
+    static boolean invalidApiKey(ObjectMapper mapper, String body) {
+        if (body == null) return false;
+        try {
+            JsonNode error = mapper.readTree(body);
+            if (error != null && error.path("error").path("details").isArray()) {
+                for (JsonNode detail : error.path("error").path("details")) {
+                    if ("API_KEY_INVALID".equals(detail.path("reason").asText())) return true;
+                }
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+            return false;
+        }
+        return false;
     }
 }

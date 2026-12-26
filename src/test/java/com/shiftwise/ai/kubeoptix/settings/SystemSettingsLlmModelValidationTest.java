@@ -46,7 +46,7 @@ class SystemSettingsLlmModelValidationTest {
         };
         BadRequestException unavailable = assertThrows(BadRequestException.class,
                 () -> resource.validateLlmSelection(request(LlmProvider.GEMINI, "stale-model", "account-key"), null));
-        assertTrue(unavailable.getMessage().contains("no longer available"));
+        assertTrue(unavailable.getMessage().contains("could not be verified"));
 
         BadRequestException unsupported = assertThrows(BadRequestException.class,
                 () -> resource.validateLlmSelection(request(LlmProvider.AZURE_OPENAI, "deployment", "account-key"),
@@ -72,6 +72,20 @@ class SystemSettingsLlmModelValidationTest {
                 request(null, null, "new-key", LlmCredentialAction.ROTATE), existing));
         assertDoesNotThrow(() -> resource.validateLlmSelection(
                 request(null, null, null, null), existing));
+    }
+
+    @Test
+    void neverReusesStoredCredentialsAcrossProvidersOrForLegacySettings() {
+        SystemSettings existing = new SystemSettings();
+        existing.llmProvider = LlmProvider.OPENAI;
+        existing.llmModel = "gpt";
+        existing.llmApiKey = "old-key";
+        assertEquals("old-key", SystemSettingsResource.storedCredentialForProvider(existing, LlmProvider.OPENAI));
+        assertEquals(null, SystemSettingsResource.storedCredentialForProvider(existing, LlmProvider.GEMINI));
+        assertThrows(BadRequestException.class, () -> new SystemSettingsResource().validateLlmSelection(
+                request(LlmProvider.GEMINI, "gemini-model", null), existing));
+        existing.llmProvider = null;
+        assertEquals(null, SystemSettingsResource.storedCredentialForProvider(existing, LlmProvider.OPENAI));
     }
 
     private static SystemSettingsRequest request(LlmProvider provider, String model, String credential) {

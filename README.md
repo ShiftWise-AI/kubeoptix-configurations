@@ -187,8 +187,8 @@ For `set` and `rotate`, `llmApiKey` is required and cannot be blank.
 An unrelated PATCH or a provider/model-only update never overwrites the existing credential.
 
 Provider catalog discovery is available at `GET /system-settings/llm/providers`.
-The catalog is informational and does not verify account access. Any nonblank provider-specific
-model ID is accepted as a manual model ID.
+The catalog is informational and does not verify account access. For providers with validation,
+manual model IDs must pass the function-calling check before they are saved.
 
 Provider model discovery is available at `POST /system-settings/llm/models`:
 
@@ -200,25 +200,52 @@ curl --fail -X POST http://localhost:8000/system-settings/llm/models \
 
 The request returns a JSON array of model IDs. `credential` is optional when the matching
 provider credential is already stored in system settings.
+Stored credentials are reused only for the same explicitly configured provider; switching
+providers or using a legacy record requires an explicitly supplied credential.
 The `X-LLM-Discovery-Inconclusive` response header counts models whose compatibility could
-not be confirmed. They are excluded from the array; retry discovery to check them again.
-For Gemini, Anthropic, and xAI, individual provider 400 and 5xx validation responses are counted
-as inconclusive, as are individual validation I/O failures. Responses without a confirmed function
-call are also counted as inconclusive.
-Verification stops starting new checks after 90 seconds; remaining models are counted as
-inconclusive. In-flight checks and the initial provider catalog request have separate timeouts.
-If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
-without exposing its response body or the credential. For the recognized xAI invalid-key error,
-the response also indicates that the API key was rejected.
+not be confirmed or whose checks did not start before the deadline. They are excluded from
+the array. `POST /system-settings/llm/models/details` accepts the same request and returns:
 
-For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and set `llmModel` to
-the deployment name. Model discovery is unavailable because listing deployments requires Azure
-control-plane authentication rather than the API key used for inference.
+- `provider`, `models`: the selected provider and confirmed model IDs in catalog order.
+- `checked`: attempted checks, including checks that timed out while running.
+- `inconclusive`: attempted checks without a conclusive result.
+- `notStarted`: catalog entries not attempted before the deadline.
+- `state`: `complete`, `partial`, or `unconfirmed`; an empty catalog is never full success.
+- `reason`: `deadline`, `empty_catalog`, `no_confirmation`, `inconclusive_checks`, or `null`.
+
+The legacy header equals `inconclusive + notStarted`. Both endpoints use an end-to-end
+150-second budget including catalog, pagination, queueing and in-flight verification.
+OpenAI runs at most four checks concurrently; Gemini, Anthropic and xAI run one each.
+At deadline, running checks are interrupted and confirmed results are retained. Catalog
+timeouts return HTTP 504 rather than an empty success. No generation request is retried
+automatically. Cancellation is best-effort: a provider may continue processing or charge
+for a request already received.
+
+Errors contain a safe `category` and, when available, `providerStatus`; raw provider responses
+and credentials are never returned. Authentication and permission errors stop discovery.
+Unknown 400/404, rate limits, temporary failures, missing tool calls, and transport failures
+are not treated as proof of incompatibility. Gemini and Anthropic catalogs follow their
+provider-specific pagination and deduplicate model IDs.
+
+On JDK 25 with local in-process mocks, `LlmDiscoveryAdaptersTest` measured an immediate empty
+catalog p95 of 0 ms over 20 calls and eight 80-ms checks in 643 ms serial versus 161 ms with
+four workers (eight calls and eight confirmations in both runs). These measurements exclude
+application startup and external providers; timings vary by machine. Deadline and cancellation
+are tested using blocked mocks. Real-provider availability, latency, billing and deployment
+remain external validation concerns.
+
+Deploy compatible backend and Dashboard revisions together. The legacy endpoint remains
+available for older clients; newer Dashboard versions fall back to it if the detailed endpoint
+is absent. On rollback, restore the previous Helm revisions and verify the actual pod image
+digests and timeout settings. Never include credentials or raw provider responses in evidence.
+
+Azure OpenAI discovery is unavailable because listing deployments requires Azure control-plane
+authentication rather than the API key used for inference. Saving a new Azure OpenAI model through
+the general settings contract is also unavailable because model verification is not implemented.
 
 Cursor is represented explicitly as `llmProvider: "cursor"`, but its public model and credential
-integration is not assumed to be an OpenAI-compatible API. Model discovery is unavailable and no
-Cursor model ID is presented as an entitlement or account-access check; configure the model name
-manually when the separate Cursor workflow is intended to consume it. The existing `cursorApiKey`
+integration is not assumed to be an OpenAI-compatible API. General model discovery and validation
+are unavailable; configure the model name manually in the separate Cursor workflow. The existing `cursorApiKey`
 and `cursorModel` fields remain supported for backward compatibility and are distinct from the
 general `llmApiKey`/`llmModel` provider contract. `cursorApiKey` is always masked in settings
 responses and a blank value in create or update payloads clears it. Cursor credentials must not be

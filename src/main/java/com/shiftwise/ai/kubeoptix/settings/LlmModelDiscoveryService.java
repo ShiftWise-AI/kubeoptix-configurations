@@ -1,288 +1,213 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
-import java.io.IOException;
-import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.function.LongSupplier;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @ApplicationScoped
 public class LlmModelDiscoveryService {
-
     private static final Logger LOG = Logger.getLogger(LlmModelDiscoveryService.class);
-    private static final long VERIFICATION_BUDGET_NANOS = Duration.ofSeconds(90).toNanos();
+    private static final Duration DEFAULT_BUDGET = Duration.ofSeconds(150);
+
+    Map<LlmProvider, LlmDiscoveryAdapter> adapters = Map.of();
+    Duration budget = DEFAULT_BUDGET;
 
     @Inject
-    ObjectMapper objectMapper;
+    void registerAdapters(Instance<LlmDiscoveryAdapter> discovered) {
+        Map<LlmProvider, LlmDiscoveryAdapter> registered = new HashMap<>();
+        for (LlmDiscoveryAdapter adapter : discovered) {
+            if (registered.putIfAbsent(adapter.provider(), adapter) != null) {
+                throw new IllegalStateException("Duplicate LLM discovery provider: " + adapter.provider());
+            }
+        }
+        adapters = Map.copyOf(registered);
+    }
 
-    @Inject
-    @ConfigProperty(name = "kubeoptix.llm.openai.models-url", defaultValue = "https://api.openai.com/v1/models")
-    String openAiModelsUrl;
+    public record DiscoveryResult(List<String> models, int inconclusive, int checked, int notStarted,
+            boolean deadlineReached) {
+        public DiscoveryResult(List<String> models, int inconclusive, int checked, int notStarted) {
+            this(models, inconclusive, checked, notStarted, notStarted > 0);
+        }
+    }
 
-    @Inject
-    @ConfigProperty(name = "kubeoptix.llm.gemini.models-url",
-            defaultValue = "https://generativelanguage.googleapis.com/v1beta/models")
-    String geminiModelsUrl;
+    private record ModelResult(int index, boolean started, LlmDiscoveryAdapter.ValidationOutcome outcome) {}
 
-    @Inject
-    @ConfigProperty(name = "kubeoptix.llm.anthropic.models-url", defaultValue = "https://api.anthropic.com/v1/models")
-    String anthropicModelsUrl;
-
-    @Inject
-    @ConfigProperty(name = "kubeoptix.llm.xai.models-url", defaultValue = "https://api.x.ai/v1/models")
-    String xAiModelsUrl;
-
-    @Inject
-    OpenAiModelsValidationService openAiModelsValidationService;
-
-    @Inject
-    GeminiModelValidationService geminiModelValidationService;
-
-    @Inject
-    AnthropicModelValidationService anthropicModelValidationService;
-
-    @Inject
-    XAiModelValidationService xAiModelValidationService;
-
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .build();
-    LongSupplier nanoTime = System::nanoTime;
-
-    public record DiscoveryResult(List<String> models, int inconclusive) {}
+    private static final class Pending {
+        boolean started;
+        boolean cancelled;
+    }
 
     public DiscoveryResult discover(LlmProvider provider, String credential) {
+        long start = System.nanoTime();
+        String correlation = UUID.randomUUID().toString();
         if (provider == null) {
             throw new LlmModelDiscoveryException(400, "provider must be provided");
         }
-        if (provider == LlmProvider.LEGACY) {
+        LlmDiscoveryAdapter adapter = adapters.get(provider);
+        if (adapter == null) {
             throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
         }
         if (credential == null || credential.isBlank()) {
             throw new LlmModelDiscoveryException(400, "credential must be provided or configured");
         }
+        if (adapter.concurrency() < 1 || adapter.concurrency() > 4) {
+            throw new IllegalStateException("Invalid LLM discovery concurrency");
+        }
 
-        HttpRequest request;
+        ExecutorService executor = Executors.newFixedThreadPool(adapter.concurrency());
+        Map<Future<ModelResult>, Pending> pending = new LinkedHashMap<>();
+        Future<List<String>> catalog = null;
         try {
-            request = switch (provider) {
-                case OPENAI -> bearerRequest(openAiModelsUrl, credential);
-                case GEMINI -> HttpRequest.newBuilder()
-                        .uri(URI.create(geminiModelsUrl + separator(geminiModelsUrl)
-                                + "key=" + URLEncoder.encode(credential, StandardCharsets.UTF_8)))
-                        .timeout(Duration.ofSeconds(20))
-                        .GET()
-                        .build();
-                case ANTHROPIC -> HttpRequest.newBuilder()
-                        .uri(URI.create(anthropicModelsUrl))
-                        .timeout(Duration.ofSeconds(20))
-                        .header("x-api-key", credential)
-                        .header("anthropic-version", "2023-06-01")
-                        .GET()
-                        .build();
-                case XAI -> bearerRequest(xAiModelsUrl, credential);
-                case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
-                        "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
-                case CURSOR -> throw new LlmModelDiscoveryException(400,
-                        "Cursor model discovery is unavailable; configure the Cursor model manually. "
-                                + "The existing Cursor integration is not assumed to be an OpenAI-compatible API.");
-                case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
-            };
-        } catch (IllegalArgumentException exception) {
-            throw new LlmModelDiscoveryException(400, "Invalid provider credential or service configuration");
-        }
-
-        try {
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502, response.statusCode(), providerError(provider, response));
-            }
-            if (response.body() == null || response.body().isBlank()) {
-                return new DiscoveryResult(List.of(), 0);
-            }
-            try {
-                return verifyModels(provider, parseModels(response.body(), provider), credential);
-            } catch (IOException exception) {
-                throw new LlmModelDiscoveryException(502, "LLM provider returned an invalid model response.",
-                        exception);
-            }
-        } catch (LlmModelDiscoveryException exception) {
-            throw exception;
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new LlmModelDiscoveryException(502, "LLM provider model discovery was interrupted", exception);
-        } catch (IOException exception) {
-            throw new LlmModelDiscoveryException(502, "Unable to connect to the LLM provider.", exception);
-        }
-    }
-
-    private String providerError(LlmProvider provider, HttpResponse<String> response) {
-        String message = "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
-                + " during model discovery.";
-        if (provider == LlmProvider.XAI && response.statusCode() == 400 && response.body() != null) {
-            try {
-                JsonNode error = objectMapper.readTree(response.body());
-                if (error != null && "Incorrect API key provided. You can obtain an API key from https://console.x.ai."
-                        .equals(error.path("error").asText())) {
-                    return message + " The xAI API key was rejected; check or replace it in the xAI console.";
+            catalog = executor.submit(() -> adapter.catalog(credential));
+            List<String> models = catalog.get(remaining(start), TimeUnit.NANOSECONDS);
+            LOG.infof("llm_discovery correlation=%s provider=%s stage=catalog duration_ms=%d count=%d",
+                    correlation, provider.value(), elapsedMillis(start), models.size());
+            CompletionService<ModelResult> completions = new ExecutorCompletionService<>(executor);
+            boolean[] confirmed = new boolean[models.size()];
+            int next = 0;
+            int checked = 0;
+            int inconclusive = 0;
+            int notStarted = 0;
+            boolean deadlineReached = false;
+            while (next < models.size() || !pending.isEmpty()) {
+                while (next < models.size() && pending.size() < adapter.concurrency() && remaining(start) > 0) {
+                    int index = next++;
+                    Pending task = new Pending();
+                    Future<ModelResult> future = completions.submit(() -> {
+                        synchronized (task) {
+                            if (task.cancelled || remaining(start) == 0) {
+                                return new ModelResult(index, false, LlmDiscoveryAdapter.ValidationOutcome.INCONCLUSIVE);
+                            }
+                            task.started = true;
+                        }
+                        return new ModelResult(index, true, adapter.validate(models.get(index), credential));
+                    });
+                    pending.put(future, task);
                 }
-            } catch (IOException exception) {
-                return message;
-            }
-        }
-        return message;
-    }
-
-    private HttpRequest bearerRequest(String url, String credential) {
-        return HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(Duration.ofSeconds(20))
-                .header("Authorization", "Bearer " + credential)
-                .GET()
-                .build();
-    }
-
-    private String separator(String url) {
-        return url.contains("?") ? "&" : "?";
-    }
-
-    List<String> parseModels(String body, LlmProvider provider) throws IOException {
-        JsonNode root = objectMapper.readTree(body);
-        if (root == null || root.isNull()) {
-            throw new IOException("Invalid model response");
-        }
-
-        Set<String> models = new LinkedHashSet<>();
-        JsonNode array = root.isArray() ? root
-                : root.has("data") ? root.get("data")
-                : root.has("models") ? root.get("models")
-                : null;
-        if (array == null || !array.isArray()) {
-            throw new IOException("Invalid model response");
-        }
-
-        for (JsonNode item : array) {
-            String model;
-            if (item.isTextual()) {
-                model = item.asText();
-            } else if (provider == LlmProvider.GEMINI && item.has("name")) {
-                model = item.get("name").asText();
-                if (model.startsWith("models/")) {
-                    model = model.substring("models/".length());
-                }
-            } else if (item.has("id")) {
-                model = item.get("id").asText();
-            } else if (item.has("name")) {
-                model = item.get("name").asText();
-            } else {
-                model = null;
-            }
-            if (model != null && !model.isBlank()) {
-                String normalized = model.trim();
-                if (provider != LlmProvider.GEMINI || supportsGeminiAnalyzer(item, normalized)) {
-                    models.add(normalized);
-                }
-            }
-        }
-        return new ArrayList<>(models);
-    }
-
-    private DiscoveryResult verifyModels(LlmProvider provider, List<String> models, String credential) {
-        List<String> verified = new ArrayList<>();
-        int inconclusive = 0;
-        long startTime = nanoTime.getAsLong();
-        if (provider == LlmProvider.OPENAI) {
-            for (int start = 0; start < models.size(); start += OpenAiModelsValidationService.MAX_MODELS) {
-                if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
-                    inconclusive += models.size() - start;
+                long remaining = remaining(start);
+                Future<ModelResult> completed = remaining > 0
+                        ? completions.poll(remaining, TimeUnit.NANOSECONDS) : completions.poll();
+                if (completed == null) {
+                    deadlineReached = true;
                     break;
                 }
-                List<String> batch = models.subList(start,
-                        Math.min(start + OpenAiModelsValidationService.MAX_MODELS, models.size()));
-                OpenAiModelsValidationResponse result = openAiModelsValidationService.validate(batch, credential);
-                verified.addAll(result.models());
-                inconclusive += result.inconclusive();
-            }
-            return new DiscoveryResult(verified, inconclusive);
-        }
-
-        for (int index = 0; index < models.size(); index++) {
-            if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
-                inconclusive += models.size() - index;
-                break;
-            }
-            String model = models.get(index);
-            try {
-                boolean compatible = switch (provider) {
-                    case GEMINI -> geminiModelValidationService.validate(model, credential);
-                    case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
-                    case XAI -> xAiModelValidationService.validate(model, credential);
-                    default -> false;
-                };
-                if (compatible) {
-                    verified.add(model);
-                } else {
-                    inconclusive++;
-                }
-            } catch (LlmModelDiscoveryException exception) {
-                if (exception.providerStatusCode() == 404) {
-                    continue;
-                }
-                if (exception.providerStatusCode() == 400
-                        || exception.providerStatusCode() >= 500 && exception.providerStatusCode() < 600
-                        || exception.getCause() instanceof IOException) {
-                    if (exception.providerStatusCode() == 0) {
-                        LOG.warnf("Model validation inconclusive for provider %s: I/O failure", provider.value());
+                pending.remove(completed);
+                try {
+                    ModelResult result = completed.get();
+                    if (!result.started()) {
+                        notStarted++;
+                        deadlineReached = true;
+                    } else if (result.outcome() == LlmDiscoveryAdapter.ValidationOutcome.CONFIRMED) {
+                        checked++;
+                        confirmed[result.index()] = true;
                     } else {
-                        LOG.warnf("Model validation inconclusive for provider %s: provider HTTP %d",
-                                provider.value(), exception.providerStatusCode());
+                        checked++;
+                        if (result.outcome() == LlmDiscoveryAdapter.ValidationOutcome.INCONCLUSIVE) {
+                            inconclusive++;
+                        }
                     }
-                    inconclusive++;
-                    continue;
+                } catch (ExecutionException exception) {
+                    checked++;
+                    if (exception.getCause() instanceof LlmModelDiscoveryException discovery
+                            && adapter.isInconclusive(discovery)) {
+                        LOG.warnf("Model validation inconclusive for provider %s: provider status %s",
+                                provider.value(), discovery.providerStatusCode() == 0
+                                        ? "transport" : Integer.toString(discovery.providerStatusCode()));
+                        inconclusive++;
+                    } else {
+                        throw propagate(exception);
+                    }
                 }
-                throw exception;
             }
+            notStarted += models.size() - next;
+            for (Map.Entry<Future<ModelResult>, Pending> entry : pending.entrySet()) {
+                Pending task = entry.getValue();
+                synchronized (task) {
+                    task.cancelled = true;
+                    entry.getKey().cancel(true);
+                    if (task.started) {
+                        checked++;
+                        inconclusive++;
+                    } else {
+                        notStarted++;
+                    }
+                }
+            }
+            List<String> verified = new ArrayList<>();
+            for (int index = 0; index < models.size(); index++) {
+                if (confirmed[index]) {
+                    verified.add(models.get(index));
+                }
+            }
+            LOG.infof("llm_discovery correlation=%s provider=%s stage=complete duration_ms=%d checked=%d confirmed=%d inconclusive=%d not_started=%d deadline=%s",
+                    correlation, provider.value(), elapsedMillis(start), checked, verified.size(), inconclusive,
+                    notStarted, deadlineReached);
+            return new DiscoveryResult(List.copyOf(verified), inconclusive + notStarted, checked, notStarted,
+                    deadlineReached);
+        } catch (LlmModelDiscoveryException exception) {
+            LOG.warnf("llm_discovery correlation=%s provider=%s stage=verification category=%s duration_ms=%d provider_status=%s",
+                    correlation, provider.value(), exception.category(), elapsedMillis(start),
+                    exception.providerStatusCode() == 0 ? "none" : Integer.toString(exception.providerStatusCode()));
+            throw exception;
+        } catch (TimeoutException exception) {
+            LOG.warnf("llm_discovery correlation=%s provider=%s stage=catalog category=timeout duration_ms=%d",
+                    correlation, provider.value(), elapsedMillis(start));
+            throw new LlmModelDiscoveryException(504, "LLM provider catalog discovery timed out.", exception);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new LlmModelDiscoveryException(502, "LLM provider model discovery was interrupted.", exception);
+        } catch (ExecutionException exception) {
+            LlmModelDiscoveryException failure = propagate(exception);
+            LOG.warnf("llm_discovery correlation=%s provider=%s stage=catalog category=failure duration_ms=%d provider_status=%s",
+                    correlation, provider.value(), elapsedMillis(start), failure.providerStatusCode() == 0
+                            ? "none" : Integer.toString(failure.providerStatusCode()));
+            throw failure;
+        } finally {
+            if (catalog != null) {
+                catalog.cancel(true);
+            }
+            pending.forEach((future, task) -> {
+                synchronized (task) {
+                    task.cancelled = true;
+                    future.cancel(true);
+                }
+            });
+            executor.shutdownNow();
         }
-        return new DiscoveryResult(verified, inconclusive);
     }
 
-    private boolean supportsGeminiAnalyzer(JsonNode item, String model) {
-        String normalized = model.toLowerCase();
-        if (List.of("embedding", "aqa", "imagen", "veo", "tts", "audio", "whisper", "robotics")
-                .stream().anyMatch(normalized::contains)) {
-            return false;
-        }
+    private long remaining(long start) {
+        return Math.max(0, budget.toNanos() - (System.nanoTime() - start));
+    }
 
-        JsonNode methods = item.path("supportedGenerationMethods");
-        if (!methods.isArray()) {
-            return false;
-        }
-        boolean supportsGeneration = false;
-        for (JsonNode method : methods) {
-            if ("generateContent".equals(method.asText())) {
-                supportsGeneration = true;
-                break;
-            }
-        }
-        if (!supportsGeneration) {
-            return false;
-        }
+    private long elapsedMillis(long start) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+    }
 
-        JsonNode inputTokenLimit = item.get("inputTokenLimit");
-        return inputTokenLimit == null || inputTokenLimit.isNumber() && inputTokenLimit.asInt() >= 32768;
+    private LlmModelDiscoveryException propagate(ExecutionException exception) {
+        if (exception.getCause() instanceof LlmModelDiscoveryException discovery) {
+            return discovery;
+        }
+        if (exception.getCause() instanceof IllegalArgumentException) {
+            return new LlmModelDiscoveryException(400, "Invalid provider credential or service configuration.");
+        }
+        return new LlmModelDiscoveryException(502, "LLM provider discovery failed.", exception.getCause());
     }
 }

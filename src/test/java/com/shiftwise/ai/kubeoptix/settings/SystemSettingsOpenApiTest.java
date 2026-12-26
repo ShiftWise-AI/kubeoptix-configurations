@@ -31,7 +31,8 @@ class SystemSettingsOpenApiTest {
                 server.createContext("/models", exchange -> {
                     String authorization = exchange.getRequestHeaders().getFirst("Authorization");
                     boolean partial = "Bearer partial-key".equals(authorization);
-                    boolean success = "Bearer success-key".equals(authorization) || partial;
+                    boolean success = "Bearer success-key".equals(authorization) || partial
+                            || "Bearer unconfirmed-key".equals(authorization);
                     String error = "Bearer rejected-key".equals(authorization)
                             ? "{\"error\":\"Incorrect API key provided. You can obtain an API key from https://console.x.ai.\"}"
                             : "{\"error\":\"private\"}";
@@ -44,6 +45,13 @@ class SystemSettingsOpenApiTest {
                 });
                 server.createContext("/responses", exchange -> {
                     String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    if ("Bearer unconfirmed-key".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                        byte[] body = "{\"status\":\"completed\",\"output\":[]}".getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(200, body.length);
+                        exchange.getResponseBody().write(body);
+                        exchange.close();
+                        return;
+                    }
                     if (request.contains("\"grok-bad\"")) {
                         exchange.sendResponseHeaders(400, -1);
                         exchange.close();
@@ -85,6 +93,7 @@ class SystemSettingsOpenApiTest {
                 .body(containsString("/system-settings/status"))
                 .body(containsString("/system-settings/llm/providers"))
                 .body(containsString("/system-settings/llm/models"))
+                .body(containsString("/system-settings/llm/models/details"))
                 .body(containsString("Discover available LLM models"))
                 .body(containsString("/system-settings/runtime/llm"))
                 .body(containsString("Settings payload"))
@@ -146,6 +155,33 @@ class SystemSettingsOpenApiTest {
                 .when().post("/system-settings/llm/models")
                 .then().statusCode(502).contentType("application/json")
                 .body("error", containsString("xAI API key was rejected"))
+                .body("category", equalTo("authentication"))
+                .body("providerStatus", equalTo(400))
                 .body("error", not(containsString("rejected-key")));
+    }
+
+    @Test
+    void detailedDiscoveryReturnsCountsWithoutChangingLegacyContract() {
+        given().contentType("application/json")
+                .body("{\"provider\":\"xai\",\"credential\":\"partial-key\"}")
+                .when().post("/system-settings/llm/models/details")
+                .then().statusCode(200)
+                .body("provider", equalTo("xai"))
+                .body("models[0]", equalTo("grok-test"))
+                .body("checked", equalTo(2))
+                .body("inconclusive", equalTo(1))
+                .body("notStarted", equalTo(0))
+                .body("state", equalTo("partial"))
+                .body("reason", equalTo("inconclusive_checks"));
+
+        given().contentType("application/json")
+                .body("{\"provider\":\"xai\",\"credential\":\"unconfirmed-key\"}")
+                .when().post("/system-settings/llm/models/details")
+                .then().statusCode(200)
+                .body("models.size()", equalTo(0))
+                .body("checked", equalTo(1))
+                .body("inconclusive", equalTo(1))
+                .body("state", equalTo("unconfirmed"))
+                .body("reason", equalTo("no_confirmation"));
     }
 }

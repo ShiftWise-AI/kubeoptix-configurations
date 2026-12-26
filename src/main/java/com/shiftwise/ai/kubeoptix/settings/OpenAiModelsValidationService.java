@@ -15,7 +15,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -47,29 +49,63 @@ public class OpenAiModelsValidationService {
             throw new LlmModelDiscoveryException(400, "Provide between 1 and 20 unique valid model IDs.");
         }
 
-        List<String> available = new ArrayList<>();
+        boolean[] confirmed = new boolean[models.size()];
         int inconclusive = 0;
-        try (ExecutorService executor = Executors.newFixedThreadPool(4)) {
-            List<Future<Boolean>> results = models.stream()
-                    .map(model -> executor.submit(() -> validateModel(model, credential)))
-                    .toList();
-            for (int index = 0; index < models.size(); index++) {
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        CompletionService<ModelResult> completions = new ExecutorCompletionService<>(executor);
+        List<Future<ModelResult>> pending = new ArrayList<>();
+        int next = 0;
+        try {
+            while (next < models.size() && next < 4) {
+                int index = next++;
+                pending.add(completions.submit(() -> new ModelResult(index, validateModel(models.get(index), credential))));
+            }
+            int completed = 0;
+            while (completed < models.size()) {
                 try {
-                    if (results.get(index).get()) {
-                        available.add(models.get(index));
+                    Future<ModelResult> future = completions.take();
+                    pending.remove(future);
+                    ModelResult result = future.get();
+                    if (result.confirmed()) {
+                        confirmed[result.index()] = true;
                     } else {
                         inconclusive++;
                     }
                 } catch (ExecutionException exception) {
-                    inconclusive++;
+                    if (exception.getCause() instanceof LlmModelDiscoveryException discoveryException) {
+                        throw discoveryException;
+                    }
+                    if (exception.getCause() instanceof IOException) {
+                        inconclusive++;
+                    } else {
+                        throw new LlmModelDiscoveryException(502, "OpenAI model validation failed.",
+                                exception.getCause());
+                    }
+                }
+                completed++;
+                if (next < models.size()) {
+                    int index = next++;
+                    pending.add(completions.submit(() -> new ModelResult(index,
+                            validateModel(models.get(index), credential))));
                 }
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new LlmModelDiscoveryException(502, "OpenAI model validation was interrupted.", exception);
+        } finally {
+            pending.forEach(future -> future.cancel(true));
+            executor.shutdownNow();
+        }
+        List<String> available = new ArrayList<>();
+        for (int index = 0; index < models.size(); index++) {
+            if (confirmed[index]) {
+                available.add(models.get(index));
+            }
         }
         return new OpenAiModelsValidationResponse(available, models.size(), inconclusive);
     }
+
+    private record ModelResult(int index, boolean confirmed) {}
 
     private boolean validateModel(String model, String credential) throws IOException, InterruptedException {
         Map<String, Object> function = Map.of(
@@ -90,6 +126,10 @@ public class OpenAiModelsValidationService {
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() == 401 || response.statusCode() == 403) {
+            throw new LlmModelDiscoveryException(502, response.statusCode(),
+                    "OpenAI rejected the credential or account permissions (HTTP " + response.statusCode() + ").");
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             return false;
         }
