@@ -228,7 +228,7 @@ public class OpenAiModelsValidationService {
         Map<String, Object> body = Map.of(
                 "model", model,
                 "messages", List.of(Map.of("role", "user", "content", "ping")),
-                "max_tokens", 1);
+                "max_tokens", 32);
         JsonNode root = send(endpoint(baseUrl, chatCompletionsUrl, "/chat/completions"),
                 credential, body, deadline, "validation");
         JsonNode choices = root.path("choices");
@@ -280,7 +280,7 @@ public class OpenAiModelsValidationService {
                         && body.get("model").toString().toLowerCase(Locale.ROOT).matches("^(o1|o3|o4|gpt-5).*")
                         && requiresCompletionTokens(response.body())) {
                     Map<String, Object> retry = Map.of("model", body.get("model"), "messages", body.get("messages"),
-                            "max_completion_tokens", 1);
+                            "max_completion_tokens", 32);
                     return send(url, credential, retry, deadline, operation);
                 }
                 throw providerFailure(response.statusCode(), operation, response.body(), credential);

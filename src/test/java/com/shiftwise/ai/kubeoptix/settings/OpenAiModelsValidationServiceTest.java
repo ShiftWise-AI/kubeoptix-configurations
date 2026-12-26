@@ -27,7 +27,7 @@ class OpenAiModelsValidationServiceTest {
             JsonNode request = mapper.readTree(exchange.getRequestBody());
             assertEquals("Bearer test-key", exchange.getRequestHeaders().getFirst("Authorization"));
             assertEquals(3, request.size());
-            assertEquals(1, request.path("max_tokens").asInt());
+            assertEquals(32, request.path("max_tokens").asInt());
             assertEquals("ping", request.path("messages").get(0).path("content").asText());
             assertEquals("user", request.path("messages").get(0).path("role").asText());
             requests.incrementAndGet();
@@ -118,8 +118,8 @@ class OpenAiModelsValidationServiceTest {
             assertEquals(List.of("gpt-5-nano"), service.validate(List.of("gpt-5-nano"), "test-key",
                     "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/").models());
             assertEquals(2, calls.get());
-            assertEquals(1, first.get().path("max_tokens").asInt());
-            assertEquals(1, second.get().path("max_completion_tokens").asInt());
+            assertEquals(32, first.get().path("max_tokens").asInt());
+            assertEquals(32, second.get().path("max_completion_tokens").asInt());
             assertEquals(3, second.get().size());
             assertEquals(first.get().path("messages"), second.get().path("messages"));
         } finally {
