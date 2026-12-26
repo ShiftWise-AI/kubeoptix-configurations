@@ -195,7 +195,7 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/models")
     @Operation(summary = "Discover available LLM models",
-            description = "Returns available provider models. Gemini and xAI discovery use catalog metadata; "
+            description = "Returns available provider models. OpenAI, Gemini and xAI discovery use catalog metadata; "
                     + "other providers use potentially billable function-calling requests.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
@@ -211,14 +211,17 @@ public class SystemSettingsResource {
 
         String credential = request.credential();
         String baseUrl = request.baseUrl();
-        if (credential == null || credential.isBlank() || request.provider() == LlmProvider.XAI && baseUrl == null) {
+        if (credential == null || credential.isBlank()
+                || (request.provider() == LlmProvider.XAI || request.provider() == LlmProvider.OPENAI)
+                        && baseUrl == null) {
             SystemSettings settings = findSettings();
             if (settings != null
                     && (settings.llmProvider == null || settings.llmProvider == request.provider())) {
                 if (credential == null || credential.isBlank()) {
                     credential = settings.llmApiKey;
                 }
-                if (request.provider() == LlmProvider.XAI && baseUrl == null) {
+                if ((request.provider() == LlmProvider.XAI || request.provider() == LlmProvider.OPENAI)
+                        && baseUrl == null) {
                     baseUrl = settings.llmBaseUrl;
                 }
             }
@@ -241,7 +244,7 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/openai/validate-models")
     @Operation(summary = "Validate OpenAI models",
-            description = "Tests up to 20 model IDs using billable Chat Completions requests with function calling.")
+            description = "Tests up to 20 model IDs using minimal, potentially billable Chat Completions requests.")
     @APIResponse(responseCode = "200", description = "Confirmed models and the number of inconclusive checks.")
     @APIResponse(responseCode = "400", description = "Invalid model IDs or missing credential.")
     public Response validateOpenAiModels(OpenAiModelsValidationRequest request) {
@@ -249,14 +252,20 @@ public class SystemSettingsResource {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
         }
         String credential = request.credential();
-        if (credential == null) {
+        String baseUrl = request.baseUrl();
+        if (credential == null || baseUrl == null) {
             SystemSettings settings = findSettings();
             if (settings != null && settings.llmProvider == LlmProvider.OPENAI) {
-                credential = settings.llmApiKey;
+                if (credential == null) {
+                    credential = settings.llmApiKey;
+                }
+                if (baseUrl == null) {
+                    baseUrl = settings.llmBaseUrl;
+                }
             }
         }
         try {
-            return Response.ok(openAiModelsValidationService.validate(request.models(), credential)).build();
+            return Response.ok(openAiModelsValidationService.validate(request.models(), credential, baseUrl)).build();
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
         }
@@ -484,7 +493,9 @@ public class SystemSettingsResource {
 
         try {
             boolean compatible = switch (provider) {
-                case OPENAI -> openAiModelsValidationService.validate(List.of(model), credential).models()
+                case OPENAI -> openAiModelsValidationService.validate(List.of(model), credential,
+                        request.llmBaseUrl() != null ? request.llmBaseUrl()
+                                : settings == null ? null : settings.llmBaseUrl).models()
                         .contains(model);
                 case GEMINI -> geminiModelValidationService.validate(model, credential);
                 case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
@@ -503,7 +514,8 @@ public class SystemSettingsResource {
                                 + "Refresh the model list and select a verified model.");
             }
         } catch (LlmModelDiscoveryException exception) {
-            if (provider != LlmProvider.XAI && exception.providerStatusCode() == 404) {
+            if (provider != LlmProvider.XAI && provider != LlmProvider.OPENAI
+                    && exception.providerStatusCode() == 404) {
                 throw new BadRequestException("The selected model is no longer available to this provider account. "
                         + "Refresh the model list and select a verified model.");
             }

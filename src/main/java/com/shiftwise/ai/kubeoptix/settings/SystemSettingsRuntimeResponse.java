@@ -14,8 +14,11 @@ public record SystemSettingsRuntimeResponse(
 
     public static SystemSettingsRuntimeResponse from(SystemSettings settings) {
         LlmProvider provider = settings.llmProvider == null ? LlmProvider.LEGACY : settings.llmProvider;
-        String baseUrl = provider == LlmProvider.XAI
-                ? XAiModelValidationService.normalizeBaseUrl(settings.llmBaseUrl) : settings.llmBaseUrl;
+        String baseUrl = switch (provider) {
+            case XAI -> XAiModelValidationService.normalizeBaseUrl(settings.llmBaseUrl);
+            case OPENAI -> OpenAiModelsValidationService.normalizeBaseUrl(settings.llmBaseUrl);
+            default -> settings.llmBaseUrl;
+        };
         return new SystemSettingsRuntimeResponse(provider, settings.llmModel, baseUrl, settings.llmApiKey);
     }
 }

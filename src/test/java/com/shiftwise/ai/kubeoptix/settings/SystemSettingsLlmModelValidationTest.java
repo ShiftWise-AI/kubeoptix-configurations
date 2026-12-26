@@ -3,6 +3,8 @@ package com.shiftwise.ai.kubeoptix.settings;
 import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -95,6 +97,30 @@ class SystemSettingsLlmModelValidationTest {
                 request(LlmProvider.XAI, "grok-fast", "account-key"), settings));
         SystemSettingsRequest update = new SystemSettingsRequest(null, null, null, "account-key",
                 "grok-fast", "https://proxy.example/v1", LlmProvider.XAI, null, null, null, null);
+        assertDoesNotThrow(() -> resource.validateLlmSelection(update, null));
+    }
+
+    @Test
+    void validatesOpenAiSelectionWithNewOrStoredBaseUrl() {
+        SystemSettingsResource resource = new SystemSettingsResource();
+        resource.openAiModelsValidationService = new OpenAiModelsValidationService() {
+            @Override
+            public OpenAiModelsValidationResponse validate(List<String> models, String credential, String baseUrl) {
+                assertEquals(List.of("gpt-5"), models);
+                assertEquals("account-key", credential);
+                assertEquals("https://proxy.example/v1", baseUrl);
+                return new OpenAiModelsValidationResponse(models, 1, 0);
+            }
+        };
+        SystemSettings settings = new SystemSettings();
+        settings.llmProvider = LlmProvider.OPENAI;
+        settings.llmModel = "gpt-5";
+        settings.llmApiKey = "account-key";
+        settings.llmBaseUrl = "https://proxy.example/v1";
+        assertDoesNotThrow(() -> resource.validateLlmSelection(
+                request(LlmProvider.OPENAI, "gpt-5", "account-key"), settings));
+        SystemSettingsRequest update = new SystemSettingsRequest(null, null, null, "account-key",
+                "gpt-5", "https://proxy.example/v1", LlmProvider.OPENAI, null, null, null, null);
         assertDoesNotThrow(() -> resource.validateLlmSelection(update, null));
     }
 
