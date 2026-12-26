@@ -202,12 +202,15 @@ The request returns a JSON array of model IDs. `credential` is optional when the
 provider credential is already stored in system settings.
 The `X-LLM-Discovery-Inconclusive` response header counts models whose compatibility could
 not be confirmed. They are excluded from the array; retry discovery to check them again.
-For Gemini, Anthropic, and xAI, individual provider 400 and 5xx validation responses are counted
+For Anthropic and xAI, individual provider 400 and 5xx validation responses are counted
 as inconclusive, as are individual validation I/O failures. Responses without a confirmed function
 call are also counted as inconclusive.
 Verification stops starting new checks after 90 seconds; remaining models are counted as
 inconclusive. In-flight checks and the initial provider catalog request have separate timeouts.
-If the provider rejects the request, the `502` JSON response reports the provider's HTTP status
+Gemini discovery follows all catalog pages and uses model metadata rather than per-model generation
+requests. It excludes unsupported modalities and explicitly retired models; it does not verify
+individual model access. Gemini errors include the sanitized provider error message when available.
+If another provider rejects the request, the `502` JSON response reports the provider's HTTP status
 without exposing its response body or the credential. For the recognized xAI invalid-key error,
 the response also indicates that the API key was rejected.
 
@@ -231,9 +234,9 @@ Errors, timeouts, rate limits, and responses without the requested function call
 not proof that a model is inactive. If omitted, the stored OpenAI credential is used.
 
 `POST /system-settings/llm/gemini/validate` accepts a `model` and an optional `credential`.
-It sends one potentially billable Gemini function-calling request and returns `valid` and
-`inconclusive`. If omitted, the stored Gemini credential is used; an explicitly empty
-credential is rejected.
+It sends one potentially billable minimal Gemini text generation request and returns `valid` and
+`inconclusive`. This checks connectivity, not function-calling support. If omitted, the stored
+Gemini credential is used; an explicitly empty credential is rejected.
 
 `POST /system-settings/llm/anthropic/validate` accepts a `model` and an optional `credential`.
 It sends one potentially billable Anthropic Messages tool-calling request and returns `valid`

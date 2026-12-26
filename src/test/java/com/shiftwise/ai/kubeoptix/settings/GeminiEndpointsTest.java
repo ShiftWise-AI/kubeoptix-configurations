@@ -39,7 +39,7 @@ class GeminiEndpointsTest {
                               {"models":[{"name":"models/gemini-test","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32768}]}
                               """
                             : """
-                              {"candidates":[{"content":{"parts":[{"functionCall":{"name":"availability_probe"}}]}}]}
+                              {"candidates":[{"finishReason":"MAX_TOKENS"}]}
                               """;
                     byte[] body = payload.getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(responseStatus, body.length);

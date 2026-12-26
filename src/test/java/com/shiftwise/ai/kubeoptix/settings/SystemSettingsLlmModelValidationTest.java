@@ -32,7 +32,7 @@ class SystemSettingsLlmModelValidationTest {
         BadRequestException incompatible = assertThrows(BadRequestException.class,
                 () -> resource.validateLlmSelection(request(LlmProvider.GEMINI, "gemini-unsupported", "account-key"),
                         null));
-        assertTrue(incompatible.getMessage().contains("function-calling support"));
+        assertTrue(incompatible.getMessage().contains("connection test"));
     }
 
     @Test

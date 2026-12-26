@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -24,23 +25,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GeminiModelValidationServiceTest {
     @Test
-    void confirmsFunctionCallsAndReportsFailures() throws Exception {
+    void usesMinimalPayloadAndReportsFailures() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/models", exchange -> {
             JsonNode request = mapper.readTree(exchange.getRequestBody());
             assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
-            assertEquals("availability_probe",
-                    request.path("tools").get(0).path("functionDeclarations").get(0).path("name").asText());
-            assertEquals("ANY", request.path("toolConfig").path("functionCallingConfig").path("mode").asText());
+            assertEquals(mapper.readTree("""
+                    {"contents":[{"role":"user","parts":[{"text":"ping"}]}],"generationConfig":{"maxOutputTokens":1}}
+                    """), request);
+            assertFalse(exchange.getRequestURI().getPath().contains("/models/models/"));
             requests.incrementAndGet();
             String path = exchange.getRequestURI().getPath();
             int status = path.contains("rate-limited") ? 429 : path.contains("forbidden") ? 403 : 200;
             String response = path.contains("working") ? """
-                    {"candidates":[{"content":{"parts":[{"functionCall":{"name":"availability_probe","args":{"status":"ok"}}}]}}]}
+                    {"candidates":[{"finishReason":"MAX_TOKENS"}]}
                     """ : path.contains("malformed") ? "not-json" : """
-                    {"candidates":[{"content":{"parts":[{"text":"no function call"}]}}]}
+                    {"candidates":[{"finishReason":"SAFETY"}]}
                     """;
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status, body.length);
@@ -53,7 +55,7 @@ class GeminiModelValidationServiceTest {
             service.objectMapper = mapper;
             service.modelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
 
-            assertTrue(service.validate("working", "test-key"));
+            assertTrue(service.validate("models/working", "test-key"));
             assertFalse(service.validate("no-call", "test-key"));
             assertEquals(429, assertThrows(LlmModelDiscoveryException.class,
                     () -> service.validate("rate-limited", "test-key")).statusCode());
@@ -71,6 +73,52 @@ class GeminiModelValidationServiceTest {
             assertEquals(Map.of("valid", false, "inconclusive", true), inconclusive.getEntity());
             assertEquals(400, resource.validateGeminiModel(new GeminiModelValidationRequest("working", "")).getStatus());
             assertEquals(7, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void normalizesConfiguredUrls() {
+        assertEquals("https://example.com/v1beta/models",
+                GeminiModelValidationService.modelsUrl("https://example.com/"));
+        assertEquals("https://example.com/v1beta/models",
+                GeminiModelValidationService.modelsUrl("https://example.com/v1beta/v1beta/models/models///"));
+        assertEquals("https://example.com/v1beta/models",
+                GeminiModelValidationService.modelsUrl("https://example.com/v1beta/"));
+        assertEquals("https://example.com/models",
+                GeminiModelValidationService.modelsUrl("https://example.com/models/"));
+        assertThrows(IllegalArgumentException.class,
+                () -> GeminiModelValidationService.modelsUrl("https://example.com/models?key=secret"));
+    }
+
+    @Test
+    void reportsSanitizedProviderDetailsForBadRequestAndNotFound() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta/models/", exchange -> {
+            int status = exchange.getRequestURI().getPath().contains("missing") ? 404 : 400;
+            byte[] body = """
+                    {"error":{"message":"Specific provider detail: secret-key; key=other-secret; Authorization: Bearer bearer-secret"}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            GeminiModelValidationService service = new GeminiModelValidationService();
+            service.objectMapper = new ObjectMapper();
+            service.modelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta/models/";
+            for (String model : List.of("bad", "models/missing")) {
+                LlmModelDiscoveryException error = assertThrows(LlmModelDiscoveryException.class,
+                        () -> service.validate(model, "secret-key"));
+                assertEquals(model.contains("missing") ? 404 : 400, error.providerStatusCode());
+                assertTrue(error.getMessage().contains("Specific provider detail"));
+                assertTrue(error.getMessage().contains(model.contains("missing") ? "model or URL" : "payload"));
+                assertFalse(error.getMessage().contains("secret-key"));
+                assertFalse(error.getMessage().contains("other-secret"));
+                assertFalse(error.getMessage().contains("bearer-secret"));
+            }
         } finally {
             server.stop(0);
         }

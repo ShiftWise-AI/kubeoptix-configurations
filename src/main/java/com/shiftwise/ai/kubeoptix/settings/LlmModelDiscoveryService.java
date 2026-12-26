@@ -20,13 +20,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.CompletionService;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
@@ -71,9 +66,12 @@ public class LlmModelDiscoveryService {
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+    private final HttpClient geminiHttpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
     LongSupplier nanoTime = System::nanoTime;
     Duration geminiDiscoveryBudget = Duration.ofSeconds(90);
-    Duration geminiCatalogTimeout = Duration.ofSeconds(20);
+    Duration geminiCatalogTimeout = Duration.ofSeconds(15);
 
     public record DiscoveryResult(List<String> models, int inconclusive) {}
 
@@ -145,12 +143,12 @@ public class LlmModelDiscoveryService {
         Set<String> tokens = new LinkedHashSet<>();
         String pageToken = null;
         try {
-            for (int page = 0; page < 100; page++) {
+            while (true) {
                 long remaining = geminiDiscoveryBudget.toNanos() - (System.nanoTime() - start);
                 if (remaining <= 0) {
                     throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
                 }
-                String url = geminiModelsUrl;
+                String url = GeminiModelValidationService.modelsUrl(geminiModelsUrl) + "?pageSize=1000";
                 if (pageToken != null) {
                     url += separator(url) + "pageToken=" + URLEncoder.encode(pageToken, StandardCharsets.UTF_8);
                 }
@@ -170,13 +168,13 @@ public class LlmModelDiscoveryService {
                             .timeout(Duration.ofNanos(pageRemaining))
                             .header("x-goog-api-key", credential)
                             .GET().build();
-                    response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                    response = geminiHttpClient.send(request, HttpResponse.BodyHandlers.ofString());
                 } finally {
                     GeminiModelValidationService.REQUEST_SLOTS.release();
                 }
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     throw GeminiModelValidationService.providerFailure(response.statusCode(), "model discovery",
-                            response.body(), objectMapper);
+                            response.body(), objectMapper, credential);
                 }
                 JsonNode root = objectMapper.readTree(response.body());
                 if (root == null || !root.isObject() || !root.path("models").isArray()
@@ -186,11 +184,8 @@ public class LlmModelDiscoveryService {
                 for (JsonNode item : root.path("models")) {
                     if (!item.isObject() || !item.path("name").isTextual()
                             || item.path("name").asText().isBlank()
-                            || !item.path("supportedGenerationMethods").isArray()
-                            || item.has("inputTokenLimit")
-                            && (!item.get("inputTokenLimit").isIntegralNumber()
-                            || !item.get("inputTokenLimit").canConvertToLong()
-                            || item.get("inputTokenLimit").asLong() < 0)) {
+                            || item.has("supportedGenerationMethods")
+                            && !item.path("supportedGenerationMethods").isArray()) {
                         throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
                     }
                     String name = item.path("name").asText();
@@ -207,13 +202,12 @@ public class LlmModelDiscoveryService {
                 models.addAll(parseModels(response.body(), LlmProvider.GEMINI));
                 pageToken = root.path("nextPageToken").asText("");
                 if (pageToken.isEmpty()) {
-                    return verifyGeminiModels(new ArrayList<>(models), credential, start);
+                    return new DiscoveryResult(new ArrayList<>(models), 0);
                 }
                 if (!tokens.add(pageToken)) {
                     throw new LlmModelDiscoveryException(502, "Gemini returned an invalid pagination token.");
                 }
             }
-            throw new LlmModelDiscoveryException(502, "Gemini model catalog exceeded the page limit.");
         } catch (IllegalArgumentException exception) {
             throw new LlmModelDiscoveryException(400, "Invalid Gemini credential or service configuration.");
         } catch (InterruptedException exception) {
@@ -225,62 +219,6 @@ public class LlmModelDiscoveryService {
             throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
         } catch (IOException exception) {
             throw new LlmModelDiscoveryException(503, "Gemini model discovery service is unavailable.");
-        }
-    }
-
-    private record GeminiCheck(int index, boolean valid) {}
-
-    private DiscoveryResult verifyGeminiModels(List<String> models, String credential, long start)
-            throws InterruptedException {
-        if (System.nanoTime() - start >= geminiDiscoveryBudget.toNanos()) {
-            throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
-        }
-        if (models.isEmpty()) {
-            return new DiscoveryResult(List.of(), 0);
-        }
-        ExecutorService executor = Executors.newFixedThreadPool(GeminiModelValidationService.MAX_CONCURRENT_REQUESTS);
-        CompletionService<GeminiCheck> completions = new ExecutorCompletionService<>(executor);
-        List<Future<GeminiCheck>> active = new ArrayList<>();
-        boolean[] valid = new boolean[models.size()];
-        int next = 0;
-        int inconclusive = 0;
-        try {
-            while (next < models.size() || !active.isEmpty()) {
-                while (next < models.size() && active.size() < GeminiModelValidationService.MAX_CONCURRENT_REQUESTS) {
-                    int index = next++;
-                    active.add(completions.submit(() -> new GeminiCheck(index,
-                            geminiModelValidationService.validate(models.get(index), credential))));
-                }
-                long remaining = geminiDiscoveryBudget.toNanos() - (System.nanoTime() - start);
-                Future<GeminiCheck> completed = remaining > 0
-                        ? completions.poll(remaining, TimeUnit.NANOSECONDS) : null;
-                if (completed == null) {
-                    throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
-                }
-                active.remove(completed);
-                try {
-                    GeminiCheck result = completed.get();
-                    valid[result.index()] = result.valid();
-                    if (!result.valid()) {
-                        inconclusive++;
-                    }
-                } catch (ExecutionException exception) {
-                    if (exception.getCause() instanceof LlmModelDiscoveryException failure) {
-                        throw failure;
-                    }
-                    throw new LlmModelDiscoveryException(502, "Gemini model validation failed.");
-                }
-            }
-            List<String> verified = new ArrayList<>();
-            for (int index = 0; index < models.size(); index++) {
-                if (valid[index]) {
-                    verified.add(models.get(index));
-                }
-            }
-            return new DiscoveryResult(verified, inconclusive);
-        } finally {
-            active.forEach(future -> future.cancel(true));
-            executor.shutdownNow();
         }
     }
 
@@ -415,7 +353,7 @@ public class LlmModelDiscoveryService {
     }
 
     private boolean supportsGeminiAnalyzer(JsonNode item, String model) {
-        String normalized = model.toLowerCase();
+        String normalized = model.toLowerCase(Locale.ROOT);
         if (List.of("embedding", "aqa", "imagen", "veo", "tts", "audio", "whisper", "robotics")
                 .stream().anyMatch(normalized::contains)) {
             return false;
@@ -436,7 +374,23 @@ public class LlmModelDiscoveryService {
             return false;
         }
 
-        JsonNode inputTokenLimit = item.get("inputTokenLimit");
-        return inputTokenLimit == null || inputTokenLimit.isNumber() && inputTokenLimit.asLong() >= 32768;
+        if (item.path("deprecated").asBoolean(false) || item.path("isDeprecated").asBoolean(false)
+                || item.path("available").isBoolean() && !item.path("available").asBoolean()
+                || item.path("isAvailable").isBoolean() && !item.path("isAvailable").asBoolean()) {
+            return false;
+        }
+        for (String field : List.of("status", "state", "availability", "lifecycle")) {
+            String metadata = item.path(field).asText("").toLowerCase(Locale.ROOT).replace('_', ' ');
+            if (metadata.matches(".*\\b(deprecated|discontinued|legacy|unavailable|retired|decommissioned)\\b.*")
+                    || metadata.contains("no longer available")) {
+                return false;
+            }
+        }
+        String description = item.path("description").asText("").toLowerCase(Locale.ROOT);
+        if (description.matches("(?s).*\\b(?:this |the )?(?:model|version) (?:is |has been )"
+                + "(?:deprecated|discontinued|unavailable|retired|decommissioned|no longer available)\\b.*")) {
+            return false;
+        }
+        return true;
     }
 }

@@ -11,11 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -105,20 +100,32 @@ class LlmModelDiscoveryServiceTest {
     }
 
     @Test
-    void geminiDiscoveryFiltersMetadataAndRequiresAnAvailableFunctionCallingModel() throws Exception {
-        AtomicInteger validations = new AtomicInteger();
-        AtomicBoolean allUnavailable = new AtomicBoolean();
+    void geminiDiscoveryFiltersOnlyUnsupportedModalitiesAndRetiredModels() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/models", exchange -> {
             assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
-            assertEquals(null, exchange.getRequestURI().getQuery());
+            assertEquals("pageSize=1000", exchange.getRequestURI().getQuery());
             String payload = """
                     {"models":[
                       {"name":"models/gemini-good","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32768},
-                      {"name":"models/gemini-small","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32767},
+                      {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"],"inputTokenLimit":10},
+                      {"name":"models/gemini-3-preview","supportedGenerationMethods":["generateContent"],"description":"Replaces legacy models."},
+                      {"name":"models/gemini-4-pro","supportedGenerationMethods":["generateContent"]},
                       {"name":"models/gemini-embedding-001","supportedGenerationMethods":["generateContent"],"inputTokenLimit":65536},
-                      {"name":"models/gemini-old","supportedGenerationMethods":["generateMessage"],"inputTokenLimit":65536},
-                      {"name":"models/gemini-no-call","supportedGenerationMethods":["generateContent"],"inputTokenLimit":65536}
+                      {"name":"models/aqa","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/imagen-3","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/veo-3","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/gemini-tts","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/gemini-audio","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/whisper","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/robotics","supportedGenerationMethods":["generateContent"]},
+                      {"name":"models/gemini-old","supportedGenerationMethods":["generateMessage"]},
+                      {"name":"models/gemini-retired","supportedGenerationMethods":["generateContent"],"deprecated":true},
+                      {"name":"models/gemini-legacy","supportedGenerationMethods":["generateContent"],"status":"LEGACY"},
+                      {"name":"models/gemini-retired-status","supportedGenerationMethods":["generateContent"],"state":"MODEL_STATE_RETIRED"},
+                      {"name":"models/gemini-unavailable","supportedGenerationMethods":["generateContent"],"available":false},
+                      {"name":"models/gemini-discontinued","supportedGenerationMethods":["generateContent"],"description":"This model is discontinued."},
+                      {"name":"models/gemini-no-methods"}
                     ]}
                     """;
             byte[] body = payload.getBytes(StandardCharsets.UTF_8);
@@ -126,65 +133,37 @@ class LlmModelDiscoveryServiceTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        server.createContext("/models/", exchange -> {
-            validations.incrementAndGet();
-            assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
-            String path = exchange.getRequestURI().getPath();
-            if (allUnavailable.get()) {
-                exchange.sendResponseHeaders(503, -1);
-            } else {
-                String payload = path.contains("gemini-good")
-                        ? "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"availability_probe\"}}]}}]}"
-                        : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"no function call\"}]}}]}";
-                byte[] body = payload.getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(200, body.length);
-                exchange.getResponseBody().write(body);
-            }
-            exchange.close();
-        });
         server.start();
         try {
             ObjectMapper mapper = new ObjectMapper();
             LlmModelDiscoveryService service = new LlmModelDiscoveryService();
             service.objectMapper = mapper;
             service.geminiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
-            service.geminiModelValidationService = new GeminiModelValidationService();
-            service.geminiModelValidationService.objectMapper = mapper;
-            service.geminiModelValidationService.modelsUrl = service.geminiModelsUrl;
-
-            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of("gemini-good"), 1),
+            List<String> expected = List.of("gemini-good", "gemini-2.5-flash-lite", "gemini-3-preview", "gemini-4-pro");
+            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(expected, 0),
                     service.discover(LlmProvider.GEMINI, "test-key"));
-            assertEquals(2, validations.get());
 
             SystemSettingsResource resource = new SystemSettingsResource();
             resource.llmModelDiscoveryService = service;
             Response response = resource.discoverLlmModels(new LlmModelDiscoveryRequest(LlmProvider.GEMINI, "test-key"));
             assertEquals(200, response.getStatus());
-            assertEquals(List.of("gemini-good"), response.getEntity());
-            assertEquals("1", response.getHeaderString("X-LLM-Discovery-Inconclusive"));
-
-            allUnavailable.set(true);
-            assertEquals(503, assertThrows(LlmModelDiscoveryException.class,
-                    () -> service.discover(LlmProvider.GEMINI, "test-key")).statusCode());
+            assertEquals(expected, response.getEntity());
+            assertEquals("0", response.getHeaderString("X-LLM-Discovery-Inconclusive"));
         } finally {
             server.stop(0);
         }
     }
 
     @Test
-    void geminiHttp400IsReportedRatherThanAnEmptyCatalog() throws Exception {
-        AtomicInteger validationStatus = new AtomicInteger(400);
+    void geminiHttp400And404IncludeSanitizedProviderDetails() throws Exception {
+        AtomicInteger status = new AtomicInteger(400);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/models", exchange -> {
             byte[] body = """
-                    {"models":[{"name":"models/gemini-check","supportedGenerationMethods":["generateContent"],"inputTokenLimit":32768}]}
+                    {"error":{"message":"Provider detail secret-key"}}
                     """.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, body.length);
+            exchange.sendResponseHeaders(status.get(), body.length);
             exchange.getResponseBody().write(body);
-            exchange.close();
-        });
-        server.createContext("/models/", exchange -> {
-            exchange.sendResponseHeaders(validationStatus.get(), -1);
             exchange.close();
         });
         server.start();
@@ -193,38 +172,32 @@ class LlmModelDiscoveryServiceTest {
             LlmModelDiscoveryService service = new LlmModelDiscoveryService();
             service.objectMapper = mapper;
             service.geminiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
-            service.geminiModelValidationService = new GeminiModelValidationService();
-            service.geminiModelValidationService.objectMapper = mapper;
-            service.geminiModelValidationService.modelsUrl = service.geminiModelsUrl;
-
-            assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
-                    () -> service.discover(LlmProvider.GEMINI, "test-key")).statusCode());
-            validationStatus.set(404);
-            assertEquals(404, assertThrows(LlmModelDiscoveryException.class,
-                    () -> service.discover(LlmProvider.GEMINI, "test-key")).providerStatusCode());
+            for (int code : List.of(400, 404)) {
+                status.set(code);
+                LlmModelDiscoveryException error = assertThrows(LlmModelDiscoveryException.class,
+                        () -> service.discover(LlmProvider.GEMINI, "secret-key"));
+                assertEquals(code, error.providerStatusCode());
+                assertTrue(error.getMessage().contains("Provider detail"));
+                assertFalse(error.getMessage().contains("secret-key"));
+            }
         } finally {
             server.stop(0);
         }
     }
 
     @Test
-    void geminiPaginatesDeduplicatesAndBoundsParallelChecks() throws Exception {
+    void geminiPaginatesAndDeduplicatesWithoutGenerationRequests() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         AtomicInteger pages = new AtomicInteger();
         AtomicInteger calls = new AtomicInteger();
-        AtomicInteger running = new AtomicInteger();
-        AtomicInteger maximum = new AtomicInteger();
-        CountDownLatch firstBatch = new CountDownLatch(4);
-        ExecutorService serverExecutor = Executors.newCachedThreadPool();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.setExecutor(serverExecutor);
         server.createContext("/models", exchange -> {
             assertEquals("secret-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             int page = pages.incrementAndGet();
             if (page == 1) {
-                assertEquals(null, exchange.getRequestURI().getQuery());
+                assertEquals("pageSize=1000", exchange.getRequestURI().getRawQuery());
             } else {
-                assertEquals("pageToken=next+page", exchange.getRequestURI().getRawQuery());
+                assertEquals("pageSize=1000&pageToken=next+page", exchange.getRequestURI().getRawQuery());
             }
             int first = page == 1 ? 0 : 3;
             int last = page == 1 ? 4 : 8;
@@ -240,43 +213,22 @@ class LlmModelDiscoveryServiceTest {
         });
         server.createContext("/models/", exchange -> {
             calls.incrementAndGet();
-            int count = running.incrementAndGet();
-            maximum.accumulateAndGet(count, Math::max);
-            firstBatch.countDown();
-            try {
-                if (!firstBatch.await(3, TimeUnit.SECONDS)) {
-                    throw new java.io.IOException("Concurrent requests did not start");
-                }
-                byte[] body = """
-                        {"candidates":[{"content":{"parts":[{"functionCall":{"name":"availability_probe"}}]}}]}
-                        """.getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(200, body.length);
-                exchange.getResponseBody().write(body);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-            } finally {
-                running.decrementAndGet();
-                exchange.close();
-            }
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
         });
         server.start();
         try {
             LlmModelDiscoveryService service = new LlmModelDiscoveryService();
             service.objectMapper = mapper;
             service.geminiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
-            service.geminiModelValidationService = new GeminiModelValidationService();
-            service.geminiModelValidationService.objectMapper = mapper;
-            service.geminiModelValidationService.modelsUrl = service.geminiModelsUrl;
             long start = System.nanoTime();
             assertEquals(java.util.stream.IntStream.range(0, 8).mapToObj(i -> "gemini-" + i).toList(),
                     service.discover(LlmProvider.GEMINI, "secret-key").models());
             assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(5)) < 0);
             assertEquals(2, pages.get());
-            assertEquals(8, calls.get());
-            assertEquals(4, maximum.get());
+            assertEquals(0, calls.get());
         } finally {
             server.stop(0);
-            serverExecutor.shutdownNow();
         }
     }
 
@@ -316,51 +268,10 @@ class LlmModelDiscoveryServiceTest {
             assertFalse(invalidKey.getEntity().toString().contains("secret-key"));
             status.set(200);
             payload.set("{\"models\":[{\"name\":\"models/gemini-test\",\"supportedGenerationMethods\":[\"generateContent\"],\"inputTokenLimit\":\"invalid\"}]}");
-            assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
-                    () -> service.discover(LlmProvider.GEMINI, "secret-key")).statusCode());
+            assertEquals(List.of("gemini-test"), service.discover(LlmProvider.GEMINI, "secret-key").models());
             payload.set("{\"models\":[],\"nextPageToken\":\"repeat\"}");
             assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
                     () -> service.discover(LlmProvider.GEMINI, "secret-key")).statusCode());
-        } finally {
-            server.stop(0);
-        }
-    }
-
-    @Test
-    void geminiCancelsObsoleteChecksAtDiscoveryDeadline() throws Exception {
-        CountDownLatch interrupted = new CountDownLatch(1);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/models", exchange -> {
-            byte[] body = """
-                    {"models":[{"name":"models/gemini-one","supportedGenerationMethods":["generateContent"]}]}
-                    """.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
-            exchange.close();
-        });
-        server.start();
-        try {
-            LlmModelDiscoveryService service = new LlmModelDiscoveryService();
-            service.objectMapper = new ObjectMapper();
-            service.geminiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
-            service.geminiDiscoveryBudget = Duration.ofMillis(500);
-            service.geminiModelValidationService = new GeminiModelValidationService() {
-                @Override
-                public boolean validate(String model, String credential) {
-                    try {
-                        Thread.sleep(10000);
-                    } catch (InterruptedException exception) {
-                        interrupted.countDown();
-                        Thread.currentThread().interrupt();
-                    }
-                    return false;
-                }
-            };
-            long start = System.nanoTime();
-            assertEquals(504, assertThrows(LlmModelDiscoveryException.class,
-                    () -> service.discover(LlmProvider.GEMINI, "test-key")).statusCode());
-            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(3)) < 0);
-            assertTrue(interrupted.await(2, TimeUnit.SECONDS));
         } finally {
             server.stop(0);
         }
