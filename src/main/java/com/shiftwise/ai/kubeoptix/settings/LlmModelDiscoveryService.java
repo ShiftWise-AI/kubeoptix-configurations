@@ -1,5 +1,6 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -13,12 +14,20 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 @ApplicationScoped
@@ -63,6 +72,8 @@ public class LlmModelDiscoveryService {
             .connectTimeout(Duration.ofSeconds(10))
             .build();
     LongSupplier nanoTime = System::nanoTime;
+    Duration geminiDiscoveryBudget = Duration.ofSeconds(90);
+    Duration geminiCatalogTimeout = Duration.ofSeconds(20);
 
     public record DiscoveryResult(List<String> models, int inconclusive) {}
 
@@ -76,17 +87,15 @@ public class LlmModelDiscoveryService {
         if (credential == null || credential.isBlank()) {
             throw new LlmModelDiscoveryException(400, "credential must be provided or configured");
         }
+        if (provider == LlmProvider.GEMINI) {
+            return discoverGemini(credential);
+        }
 
         HttpRequest request;
         try {
             request = switch (provider) {
                 case OPENAI -> bearerRequest(openAiModelsUrl, credential);
-                case GEMINI -> HttpRequest.newBuilder()
-                        .uri(URI.create(geminiModelsUrl + separator(geminiModelsUrl)
-                                + "key=" + URLEncoder.encode(credential, StandardCharsets.UTF_8)))
-                        .timeout(Duration.ofSeconds(20))
-                        .GET()
-                        .build();
+                case GEMINI -> throw new IllegalStateException("Gemini discovery is handled separately");
                 case ANTHROPIC -> HttpRequest.newBuilder()
                         .uri(URI.create(anthropicModelsUrl))
                         .timeout(Duration.ofSeconds(20))
@@ -127,6 +136,151 @@ public class LlmModelDiscoveryService {
             throw new LlmModelDiscoveryException(502, "LLM provider model discovery was interrupted", exception);
         } catch (IOException exception) {
             throw new LlmModelDiscoveryException(502, "Unable to connect to the LLM provider.", exception);
+        }
+    }
+
+    private DiscoveryResult discoverGemini(String credential) {
+        long start = System.nanoTime();
+        Set<String> models = new LinkedHashSet<>();
+        Set<String> tokens = new LinkedHashSet<>();
+        String pageToken = null;
+        try {
+            for (int page = 0; page < 100; page++) {
+                long remaining = geminiDiscoveryBudget.toNanos() - (System.nanoTime() - start);
+                if (remaining <= 0) {
+                    throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+                }
+                String url = geminiModelsUrl;
+                if (pageToken != null) {
+                    url += separator(url) + "pageToken=" + URLEncoder.encode(pageToken, StandardCharsets.UTF_8);
+                }
+                long pageStart = System.nanoTime();
+                long pageBudget = Math.min(remaining, geminiCatalogTimeout.toNanos());
+                if (!GeminiModelValidationService.REQUEST_SLOTS.tryAcquire(pageBudget, TimeUnit.NANOSECONDS)) {
+                    throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out waiting for capacity.");
+                }
+                HttpResponse<String> response;
+                try {
+                    long pageRemaining = pageBudget - (System.nanoTime() - pageStart);
+                    if (pageRemaining <= 0) {
+                        throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+                    }
+                    HttpRequest request = HttpRequest.newBuilder()
+                            .uri(URI.create(url))
+                            .timeout(Duration.ofNanos(pageRemaining))
+                            .header("x-goog-api-key", credential)
+                            .GET().build();
+                    response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                } finally {
+                    GeminiModelValidationService.REQUEST_SLOTS.release();
+                }
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    throw GeminiModelValidationService.providerFailure(response.statusCode(), "model discovery",
+                            response.body(), objectMapper);
+                }
+                JsonNode root = objectMapper.readTree(response.body());
+                if (root == null || !root.isObject() || !root.path("models").isArray()
+                        || root.has("nextPageToken") && !root.get("nextPageToken").isTextual()) {
+                    throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                }
+                for (JsonNode item : root.path("models")) {
+                    if (!item.isObject() || !item.path("name").isTextual()
+                            || item.path("name").asText().isBlank()
+                            || !item.path("supportedGenerationMethods").isArray()
+                            || item.has("inputTokenLimit")
+                            && (!item.get("inputTokenLimit").isIntegralNumber()
+                            || !item.get("inputTokenLimit").canConvertToLong()
+                            || item.get("inputTokenLimit").asLong() < 0)) {
+                        throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                    }
+                    String name = item.path("name").asText();
+                    String modelId = name.startsWith("models/") ? name.substring("models/".length()) : name;
+                    if (modelId.length() > 160 || !modelId.matches("[A-Za-z0-9._-]+")) {
+                        throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                    }
+                    for (JsonNode method : item.path("supportedGenerationMethods")) {
+                        if (!method.isTextual()) {
+                            throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                        }
+                    }
+                }
+                models.addAll(parseModels(response.body(), LlmProvider.GEMINI));
+                pageToken = root.path("nextPageToken").asText("");
+                if (pageToken.isEmpty()) {
+                    return verifyGeminiModels(new ArrayList<>(models), credential, start);
+                }
+                if (!tokens.add(pageToken)) {
+                    throw new LlmModelDiscoveryException(502, "Gemini returned an invalid pagination token.");
+                }
+            }
+            throw new LlmModelDiscoveryException(502, "Gemini model catalog exceeded the page limit.");
+        } catch (IllegalArgumentException exception) {
+            throw new LlmModelDiscoveryException(400, "Invalid Gemini credential or service configuration.");
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new LlmModelDiscoveryException(502, "Gemini model discovery was interrupted.");
+        } catch (HttpTimeoutException exception) {
+            throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+        } catch (JsonProcessingException exception) {
+            throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+        } catch (IOException exception) {
+            throw new LlmModelDiscoveryException(503, "Gemini model discovery service is unavailable.");
+        }
+    }
+
+    private record GeminiCheck(int index, boolean valid) {}
+
+    private DiscoveryResult verifyGeminiModels(List<String> models, String credential, long start)
+            throws InterruptedException {
+        if (System.nanoTime() - start >= geminiDiscoveryBudget.toNanos()) {
+            throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+        }
+        if (models.isEmpty()) {
+            return new DiscoveryResult(List.of(), 0);
+        }
+        ExecutorService executor = Executors.newFixedThreadPool(GeminiModelValidationService.MAX_CONCURRENT_REQUESTS);
+        CompletionService<GeminiCheck> completions = new ExecutorCompletionService<>(executor);
+        List<Future<GeminiCheck>> active = new ArrayList<>();
+        boolean[] valid = new boolean[models.size()];
+        int next = 0;
+        int inconclusive = 0;
+        try {
+            while (next < models.size() || !active.isEmpty()) {
+                while (next < models.size() && active.size() < GeminiModelValidationService.MAX_CONCURRENT_REQUESTS) {
+                    int index = next++;
+                    active.add(completions.submit(() -> new GeminiCheck(index,
+                            geminiModelValidationService.validate(models.get(index), credential))));
+                }
+                long remaining = geminiDiscoveryBudget.toNanos() - (System.nanoTime() - start);
+                Future<GeminiCheck> completed = remaining > 0
+                        ? completions.poll(remaining, TimeUnit.NANOSECONDS) : null;
+                if (completed == null) {
+                    throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+                }
+                active.remove(completed);
+                try {
+                    GeminiCheck result = completed.get();
+                    valid[result.index()] = result.valid();
+                    if (!result.valid()) {
+                        inconclusive++;
+                    }
+                } catch (ExecutionException exception) {
+                    if (exception.getCause() instanceof LlmModelDiscoveryException failure) {
+                        throw failure;
+                    }
+                    throw new LlmModelDiscoveryException(502, "Gemini model validation failed.");
+                }
+            }
+            List<String> verified = new ArrayList<>();
+            for (int index = 0; index < models.size(); index++) {
+                if (valid[index]) {
+                    verified.add(models.get(index));
+                }
+            }
+            return new DiscoveryResult(verified, inconclusive);
+        } finally {
+            active.forEach(future -> future.cancel(true));
+            executor.shutdownNow();
         }
     }
 
@@ -283,6 +437,6 @@ public class LlmModelDiscoveryService {
         }
 
         JsonNode inputTokenLimit = item.get("inputTokenLimit");
-        return inputTokenLimit == null || inputTokenLimit.isNumber() && inputTokenLimit.asInt() >= 32768;
+        return inputTokenLimit == null || inputTokenLimit.isNumber() && inputTokenLimit.asLong() >= 32768;
     }
 }

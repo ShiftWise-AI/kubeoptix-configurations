@@ -7,8 +7,14 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,5 +83,91 @@ class GeminiModelValidationServiceTest {
                 () -> service.validate("gemini-2.5-flash", "")).statusCode());
         assertEquals(400, assertThrows(LlmModelDiscoveryException.class,
                 () -> service.validate("../model", "test-key")).statusCode());
+    }
+
+    @Test
+    void classifiesMalformedResponsesAuthenticationAndUnavailableService() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            int status = path.contains("unauthorized") ? 401 : path.contains("unavailable") ? 503
+                    : path.contains("key-invalid") ? 400 : 200;
+            byte[] body = (status == 200 ? "{}" : status == 400
+                    ? "{\"error\":{\"details\":[{\"reason\":\"API_KEY_INVALID\"}],\"message\":\"secret-key private-response\"}}"
+                    : "{\"error\":\"secret-key private-response\"}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            GeminiModelValidationService service = new GeminiModelValidationService();
+            service.objectMapper = new ObjectMapper();
+            service.modelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
+            SystemSettingsResource resource = new SystemSettingsResource();
+            resource.geminiModelValidationService = service;
+            for (String model : new String[] {"malformed", "unauthorized", "unavailable"}) {
+                Response response = resource.validateGeminiModel(new GeminiModelValidationRequest(model, "secret-key"));
+                assertEquals(model.equals("unavailable") ? 503 : 502, response.getStatus());
+                assertFalse(response.getEntity().toString().contains("secret-key"));
+                assertFalse(response.getEntity().toString().contains("private-response"));
+            }
+            Response invalidKey = resource.validateGeminiModel(new GeminiModelValidationRequest("key-invalid",
+                    "secret-key"));
+            assertEquals(502, invalidKey.getStatus());
+            assertTrue(invalidKey.getEntity().toString().contains("credential rejected"));
+            assertFalse(invalidKey.getEntity().toString().contains("secret-key"));
+        } finally {
+            server.stop(0);
+        }
+        try (ServerSocket socket = new ServerSocket(0)) {
+            int unusedPort = socket.getLocalPort();
+            socket.close();
+            GeminiModelValidationService service = new GeminiModelValidationService();
+            service.objectMapper = new ObjectMapper();
+            service.modelsUrl = "http://127.0.0.1:" + unusedPort + "/models";
+            assertEquals(503, assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.validate("model", "secret-key")).statusCode());
+        }
+    }
+
+    @Test
+    void timesOutCatalogAndConnectionRequests() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newCachedThreadPool();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(executor);
+        server.createContext("/models", exchange -> {
+            try {
+                release.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
+            GeminiModelValidationService validation = new GeminiModelValidationService();
+            validation.objectMapper = new ObjectMapper();
+            validation.modelsUrl = url;
+            validation.requestTimeout = Duration.ofMillis(200);
+            LlmModelDiscoveryService discovery = new LlmModelDiscoveryService();
+            discovery.objectMapper = validation.objectMapper;
+            discovery.geminiModelsUrl = url;
+            discovery.geminiCatalogTimeout = Duration.ofMillis(200);
+            long start = System.nanoTime();
+            assertEquals(504, assertThrows(LlmModelDiscoveryException.class,
+                    () -> validation.validate("model", "secret-key")).statusCode());
+            assertEquals(504, assertThrows(LlmModelDiscoveryException.class,
+                    () -> discovery.discover(LlmProvider.GEMINI, "secret-key")).statusCode());
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(3)) < 0);
+        } finally {
+            release.countDown();
+            server.stop(0);
+            executor.shutdownNow();
+        }
     }
 }
