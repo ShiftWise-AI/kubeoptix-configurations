@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
-import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.net.URI;
@@ -23,13 +22,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.function.LongSupplier;
 
 @ApplicationScoped
 public class LlmModelDiscoveryService {
-
-    private static final Logger LOG = Logger.getLogger(LlmModelDiscoveryService.class);
-    private static final long VERIFICATION_BUDGET_NANOS = Duration.ofSeconds(90).toNanos();
 
     @Inject
     ObjectMapper objectMapper;
@@ -44,14 +39,7 @@ public class LlmModelDiscoveryService {
     String geminiModelsUrl;
 
     @Inject
-    @ConfigProperty(name = "kubeoptix.llm.anthropic.models-url", defaultValue = "https://api.anthropic.com/v1/models")
-    String anthropicModelsUrl;
-
-    @Inject
     OpenAiModelsValidationService openAiModelsValidationService;
-
-    @Inject
-    GeminiModelValidationService geminiModelValidationService;
 
     @Inject
     AnthropicModelValidationService anthropicModelValidationService;
@@ -59,13 +47,9 @@ public class LlmModelDiscoveryService {
     @Inject
     XAiModelValidationService xAiModelValidationService;
 
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .build();
     private final HttpClient geminiHttpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
-    LongSupplier nanoTime = System::nanoTime;
     Duration geminiDiscoveryBudget = Duration.ofSeconds(90);
     Duration geminiCatalogTimeout = Duration.ofSeconds(15);
 
@@ -95,54 +79,16 @@ public class LlmModelDiscoveryService {
             return openAiModelsValidationService.discover(
                     OpenAiModelsValidationService.endpoint(baseUrl, openAiModelsUrl, "/models"), credential);
         }
-
-        HttpRequest request;
-        try {
-            request = switch (provider) {
-                case OPENAI -> throw new IllegalStateException("OpenAI discovery is handled separately");
-                case GEMINI -> throw new IllegalStateException("Gemini discovery is handled separately");
-                case ANTHROPIC -> HttpRequest.newBuilder()
-                        .uri(URI.create(anthropicModelsUrl))
-                        .timeout(Duration.ofSeconds(20))
-                        .header("x-api-key", credential)
-                        .header("anthropic-version", "2023-06-01")
-                        .GET()
-                        .build();
-                case XAI -> throw new IllegalStateException("xAI discovery is handled separately");
-                case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
-                        "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
-                case CURSOR -> throw new LlmModelDiscoveryException(400,
-                        "Cursor model discovery is unavailable; configure the Cursor model manually. "
-                                + "The existing Cursor integration is not assumed to be an OpenAI-compatible API.");
-                case LEGACY -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
-            };
-        } catch (IllegalArgumentException exception) {
-            throw new LlmModelDiscoveryException(400, "Invalid provider credential or service configuration");
+        if (provider == LlmProvider.ANTHROPIC) {
+            return anthropicModelValidationService.discover(credential);
         }
-
-        try {
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502, response.statusCode(),
-                        "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
-                                + " during model discovery.");
-            }
-            if (response.body() == null || response.body().isBlank()) {
-                return new DiscoveryResult(List.of(), 0);
-            }
-            try {
-                return verifyModels(provider, parseModels(response.body(), provider), credential);
-            } catch (IOException exception) {
-                throw new LlmModelDiscoveryException(502, "LLM provider returned an invalid model response.",
-                        exception);
-            }
-        } catch (LlmModelDiscoveryException exception) {
-            throw exception;
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new LlmModelDiscoveryException(502, "LLM provider model discovery was interrupted", exception);
-        } catch (IOException exception) {
-            throw new LlmModelDiscoveryException(502, "Unable to connect to the LLM provider.", exception);
+        switch (provider) {
+            case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
+                    "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
+            case CURSOR -> throw new LlmModelDiscoveryException(400,
+                    "Cursor model discovery is unavailable; configure the Cursor model manually. "
+                            + "The existing Cursor integration is not assumed to be an OpenAI-compatible API.");
+            default -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
         }
     }
 
@@ -274,50 +220,6 @@ public class LlmModelDiscoveryService {
             }
         }
         return new ArrayList<>(models);
-    }
-
-    private DiscoveryResult verifyModels(LlmProvider provider, List<String> models, String credential) {
-        List<String> verified = new ArrayList<>();
-        int inconclusive = 0;
-        long startTime = nanoTime.getAsLong();
-        for (int index = 0; index < models.size(); index++) {
-            if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
-                inconclusive += models.size() - index;
-                break;
-            }
-            String model = models.get(index);
-            try {
-                boolean compatible = switch (provider) {
-                    case GEMINI -> geminiModelValidationService.validate(model, credential);
-                    case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
-                    case XAI -> throw new IllegalStateException("xAI discovery is handled separately");
-                    default -> false;
-                };
-                if (compatible) {
-                    verified.add(model);
-                } else {
-                    inconclusive++;
-                }
-            } catch (LlmModelDiscoveryException exception) {
-                if (exception.providerStatusCode() == 404) {
-                    continue;
-                }
-                if (exception.providerStatusCode() == 400
-                        || exception.providerStatusCode() >= 500 && exception.providerStatusCode() < 600
-                        || exception.getCause() instanceof IOException) {
-                    if (exception.providerStatusCode() == 0) {
-                        LOG.warnf("Model validation inconclusive for provider %s: I/O failure", provider.value());
-                    } else {
-                        LOG.warnf("Model validation inconclusive for provider %s: provider HTTP %d",
-                                provider.value(), exception.providerStatusCode());
-                    }
-                    inconclusive++;
-                    continue;
-                }
-                throw exception;
-            }
-        }
-        return new DiscoveryResult(verified, inconclusive);
     }
 
     private boolean supportsGeminiAnalyzer(JsonNode item, String model) {

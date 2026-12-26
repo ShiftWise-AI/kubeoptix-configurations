@@ -195,8 +195,7 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/models")
     @Operation(summary = "Discover available LLM models",
-            description = "Returns available provider models. OpenAI, Gemini and xAI discovery use catalog metadata; "
-                    + "other providers use potentially billable function-calling requests.")
+            description = "Returns available provider models using catalog metadata.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
     @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
