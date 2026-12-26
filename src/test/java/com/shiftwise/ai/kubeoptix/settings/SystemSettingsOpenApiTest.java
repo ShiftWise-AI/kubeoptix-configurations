@@ -43,6 +43,13 @@ class SystemSettingsOpenApiTest {
                     exchange.close();
                 });
                 server.createContext("/responses", exchange -> {
+                    if ("Bearer invalid-key".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                        byte[] body = "{\"error\":\"invalid-key private-response\"}".getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(403, body.length);
+                        exchange.getResponseBody().write(body);
+                        exchange.close();
+                        return;
+                    }
                     String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                     if (request.contains("\"grok-bad\"")) {
                         exchange.sendResponseHeaders(400, -1);
@@ -147,5 +154,19 @@ class SystemSettingsOpenApiTest {
                 .then().statusCode(502).contentType("application/json")
                 .body("error", containsString("xAI API key was rejected"))
                 .body("error", not(containsString("rejected-key")));
+    }
+
+    @Test
+    void xaiValidationWorksThroughHttpAndHidesProviderErrors() {
+        given().contentType("application/json")
+                .body("{\"model\":\"grok-test\",\"credential\":\"success-key\"}")
+                .post("/system-settings/llm/xai/validate")
+                .then().statusCode(200).body("valid", equalTo(true)).body("inconclusive", equalTo(false));
+        given().contentType("application/json")
+                .body("{\"model\":\"grok-test\",\"credential\":\"invalid-key\"}")
+                .post("/system-settings/llm/xai/validate")
+                .then().statusCode(502).body("error", containsString("permission"))
+                .body("error", not(containsString("invalid-key")))
+                .body("error", not(containsString("private-response")));
     }
 }

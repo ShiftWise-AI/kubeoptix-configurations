@@ -489,7 +489,7 @@ public class SystemSettingsResource {
                                 + "Refresh the model list and select a verified model.");
             }
         } catch (LlmModelDiscoveryException exception) {
-            if (exception.providerStatusCode() == 404) {
+            if (provider != LlmProvider.XAI && exception.providerStatusCode() == 404) {
                 throw new BadRequestException("The selected model is no longer available to this provider account. "
                         + "Refresh the model list and select a verified model.");
             }

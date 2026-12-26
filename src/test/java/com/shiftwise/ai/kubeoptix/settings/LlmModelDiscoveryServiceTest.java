@@ -48,7 +48,9 @@ class LlmModelDiscoveryServiceTest {
             LlmModelDiscoveryService service = new LlmModelDiscoveryService();
             service.objectMapper = new ObjectMapper();
             service.openAiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
-            service.xAiModelsUrl = service.openAiModelsUrl;
+            service.xAiModelValidationService = new XAiModelValidationService();
+            service.xAiModelValidationService.objectMapper = service.objectMapper;
+            service.xAiModelValidationService.modelsUrl = service.openAiModelsUrl;
             service.openAiModelsValidationService = new OpenAiModelsValidationService();
             service.openAiModelsValidationService.objectMapper = service.objectMapper;
             service.openAiModelsValidationService.chatCompletionsUrl =

@@ -48,10 +48,6 @@ public class LlmModelDiscoveryService {
     String anthropicModelsUrl;
 
     @Inject
-    @ConfigProperty(name = "kubeoptix.llm.xai.models-url", defaultValue = "https://api.x.ai/v1/models")
-    String xAiModelsUrl;
-
-    @Inject
     OpenAiModelsValidationService openAiModelsValidationService;
 
     @Inject
@@ -88,6 +84,9 @@ public class LlmModelDiscoveryService {
         if (provider == LlmProvider.GEMINI) {
             return discoverGemini(credential);
         }
+        if (provider == LlmProvider.XAI) {
+            return xAiModelValidationService.discover(credential);
+        }
 
         HttpRequest request;
         try {
@@ -101,7 +100,7 @@ public class LlmModelDiscoveryService {
                         .header("anthropic-version", "2023-06-01")
                         .GET()
                         .build();
-                case XAI -> bearerRequest(xAiModelsUrl, credential);
+                case XAI -> throw new IllegalStateException("xAI discovery is handled separately");
                 case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
                         "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
                 case CURSOR -> throw new LlmModelDiscoveryException(400,
@@ -116,7 +115,9 @@ public class LlmModelDiscoveryService {
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502, response.statusCode(), providerError(provider, response));
+                throw new LlmModelDiscoveryException(502, response.statusCode(),
+                        "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
+                                + " during model discovery.");
             }
             if (response.body() == null || response.body().isBlank()) {
                 return new DiscoveryResult(List.of(), 0);
@@ -222,23 +223,6 @@ public class LlmModelDiscoveryService {
         }
     }
 
-    private String providerError(LlmProvider provider, HttpResponse<String> response) {
-        String message = "LLM provider " + provider.value() + " returned HTTP " + response.statusCode()
-                + " during model discovery.";
-        if (provider == LlmProvider.XAI && response.statusCode() == 400 && response.body() != null) {
-            try {
-                JsonNode error = objectMapper.readTree(response.body());
-                if (error != null && "Incorrect API key provided. You can obtain an API key from https://console.x.ai."
-                        .equals(error.path("error").asText())) {
-                    return message + " The xAI API key was rejected; check or replace it in the xAI console.";
-                }
-            } catch (IOException exception) {
-                return message;
-            }
-        }
-        return message;
-    }
-
     private HttpRequest bearerRequest(String url, String credential) {
         return HttpRequest.newBuilder()
                 .uri(URI.create(url))
@@ -322,7 +306,7 @@ public class LlmModelDiscoveryService {
                 boolean compatible = switch (provider) {
                     case GEMINI -> geminiModelValidationService.validate(model, credential);
                     case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
-                    case XAI -> xAiModelValidationService.validate(model, credential);
+                    case XAI -> throw new IllegalStateException("xAI discovery is handled separately");
                     default -> false;
                 };
                 if (compatible) {
