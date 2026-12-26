@@ -10,10 +10,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -93,7 +96,39 @@ class OpenAiModelsValidationServiceTest {
     }
 
     @Test
-    void retriesOnlyUnsupportedReasoningTokenParameter() throws Exception {
+    void sendsCompletionTokenLimitForKnownModelFamilies() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Map<String, JsonNode> requests = new ConcurrentHashMap<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonNode request = mapper.readTree(exchange.getRequestBody());
+            requests.put(request.path("model").asText(), request);
+            byte[] bytes = "{\"choices\":[{\"message\":{\"content\":\"pong\"}}]}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            OpenAiModelsValidationService service = new OpenAiModelsValidationService();
+            service.objectMapper = mapper;
+            List<String> models = List.of("o1", "o1-mini", "o3-mini", "o4-mini", "gpt-5", "gpt-5-nano");
+            assertEquals(models, service.validate(models, "test-key",
+                    "http://127.0.0.1:" + server.getAddress().getPort()).models());
+            assertEquals(models.size(), requests.size());
+            for (String model : models) {
+                JsonNode request = requests.get(model);
+                assertEquals(32, request.path("max_completion_tokens").asInt());
+                assertFalse(request.has("max_tokens"));
+                assertEquals(3, request.size());
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void retriesUnsupportedTokenParameterForOtherModels() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<JsonNode> first = new AtomicReference<>();
@@ -102,12 +137,15 @@ class OpenAiModelsValidationServiceTest {
         server.createContext("/v1/chat/completions", exchange -> {
             JsonNode request = mapper.readTree(exchange.getRequestBody());
             int count = calls.incrementAndGet();
-            (count == 1 ? first : second).set(request);
-            String payload = count == 1
-                    ? "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.\"}}"
+            boolean initial = count % 2 == 1;
+            (initial ? first : second).set(request);
+            String payload = initial
+                    ? (count == 1
+                            ? "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.\"}}"
+                            : "{\"error\":{\"message\":\"Use max_completion_tokens.\"}}")
                     : "{\"choices\":[{\"message\":{\"content\":\"pong\"}}]}";
             byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(count == 1 ? 400 : 200, bytes.length);
+            exchange.sendResponseHeaders(initial ? 400 : 200, bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
         });
@@ -115,13 +153,49 @@ class OpenAiModelsValidationServiceTest {
         try {
             OpenAiModelsValidationService service = new OpenAiModelsValidationService();
             service.objectMapper = mapper;
-            assertEquals(List.of("gpt-5-nano"), service.validate(List.of("gpt-5-nano"), "test-key",
-                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/").models());
+            for (String model : List.of("custom-model", "another-model")) {
+                assertEquals(List.of(model), service.validate(List.of(model), "test-key",
+                        "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/").models());
+                assertEquals(32, first.get().path("max_tokens").asInt());
+                assertFalse(first.get().has("max_completion_tokens"));
+                assertEquals(32, second.get().path("max_completion_tokens").asInt());
+                assertFalse(second.get().has("max_tokens"));
+                assertEquals(3, second.get().size());
+                assertEquals(first.get().path("model"), second.get().path("model"));
+                assertEquals(first.get().path("messages"), second.get().path("messages"));
+            }
+            assertEquals(4, calls.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void doesNotRetryOtherErrors() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonNode request = mapper.readTree(exchange.getRequestBody());
+            calls.incrementAndGet();
+            boolean badRequest = request.path("model").asText().equals("bad-request");
+            String payload = badRequest ? "{\"error\":{\"message\":\"Invalid model\"}}"
+                    : "{\"error\":{\"message\":\"Use max_completion_tokens\"}}";
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(badRequest ? 400 : 429, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            OpenAiModelsValidationService service = new OpenAiModelsValidationService();
+            service.objectMapper = mapper;
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.validate(List.of("bad-request"), "test-key", baseUrl));
+            assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.validate(List.of("rate-limited"), "test-key", baseUrl));
             assertEquals(2, calls.get());
-            assertEquals(32, first.get().path("max_tokens").asInt());
-            assertEquals(32, second.get().path("max_completion_tokens").asInt());
-            assertEquals(3, second.get().size());
-            assertEquals(first.get().path("messages"), second.get().path("messages"));
         } finally {
             server.stop(0);
         }

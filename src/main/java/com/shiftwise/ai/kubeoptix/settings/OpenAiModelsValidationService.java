@@ -225,10 +225,12 @@ public class OpenAiModelsValidationService {
     }
 
     private boolean validateModel(String model, String credential, String baseUrl, long deadline) {
+        String tokenParameter = model.toLowerCase(Locale.ROOT).matches("^(o1|o3|o4|gpt-5).*")
+                ? "max_completion_tokens" : "max_tokens";
         Map<String, Object> body = Map.of(
                 "model", model,
                 "messages", List.of(Map.of("role", "user", "content", "ping")),
-                "max_tokens", 32);
+                tokenParameter, 32);
         JsonNode root = send(endpoint(baseUrl, chatCompletionsUrl, "/chat/completions"),
                 credential, body, deadline, "validation");
         JsonNode choices = root.path("choices");
@@ -277,7 +279,6 @@ public class OpenAiModelsValidationService {
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 if (body != null && body.containsKey("max_tokens") && response.statusCode() == 400
-                        && body.get("model").toString().toLowerCase(Locale.ROOT).matches("^(o1|o3|o4|gpt-5).*")
                         && requiresCompletionTokens(response.body())) {
                     Map<String, Object> retry = Map.of("model", body.get("model"), "messages", body.get("messages"),
                             "max_completion_tokens", 32);
@@ -305,10 +306,7 @@ public class OpenAiModelsValidationService {
     }
 
     private boolean requiresCompletionTokens(String body) {
-        String message = rawProviderMessage(body).toLowerCase(Locale.ROOT);
-        return message.contains("max_tokens") && message.contains("max_completion_tokens")
-                && (message.contains("unsupported") || message.contains("not supported")
-                        || message.contains("not support"));
+        return rawProviderMessage(body).toLowerCase(Locale.ROOT).contains("max_completion_tokens");
     }
 
     private LlmModelDiscoveryException providerFailure(int status, String operation, String body, String credential) {
