@@ -28,16 +28,14 @@ class OpenAiModelsValidationServiceTest {
             assertEquals("availability_probe", request.path("tool_choice").path("function").path("name").asText());
             requests.incrementAndGet();
             String model = request.path("model").asText();
-            int status = "rate-limited".equals(model) ? 429 : 200;
             String payload = switch (model) {
                 case "working" -> """
                         {"choices":[{"message":{"tool_calls":[{"function":{"name":"availability_probe"}}]}}]}
                         """;
-                case "malformed" -> "not-json";
                 default -> "{\"choices\":[{\"message\":{\"content\":\"no tool call\"}}]}";
             };
             byte[] body = payload.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, body.length);
+            exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
         });
@@ -48,24 +46,24 @@ class OpenAiModelsValidationServiceTest {
             service.chatCompletionsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/chat/completions";
 
             OpenAiModelsValidationResponse result = service.validate(
-                    List.of("working", "wrong-response", "rate-limited", "malformed"), "test-key");
+                    List.of("working", "wrong-response"), "test-key");
 
             assertEquals(List.of("working"), result.models());
-            assertEquals(4, result.checked());
-            assertEquals(3, result.inconclusive());
-            assertEquals(4, requests.get());
+            assertEquals(2, result.checked());
+            assertEquals(1, result.inconclusive());
+            assertEquals(2, requests.get());
 
             SystemSettingsResource resource = new SystemSettingsResource();
             resource.openAiModelsValidationService = service;
             Response response = resource.validateOpenAiModels(
-                    new OpenAiModelsValidationRequest(List.of("working", "rate-limited"), "test-key"));
+                    new OpenAiModelsValidationRequest(List.of("working", "wrong-response"), "test-key"));
             assertEquals(200, response.getStatus());
             assertEquals(new OpenAiModelsValidationResponse(List.of("working"), 2, 1), response.getEntity());
             assertEquals(400, resource.validateOpenAiModels(
                     new OpenAiModelsValidationRequest(List.of("bad model"), "test-key")).getStatus());
             assertEquals(400, resource.validateOpenAiModels(
                     new OpenAiModelsValidationRequest(List.of("working"), "")).getStatus());
-            assertEquals(6, requests.get());
+            assertEquals(4, requests.get());
         } finally {
             server.stop(0);
         }

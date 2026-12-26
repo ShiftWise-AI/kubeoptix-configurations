@@ -62,8 +62,8 @@ class LlmModelDiscoveryServiceTest {
                     service.discover(LlmProvider.OPENAI, "test-key"));
 
             body.set("");
-            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(List.of(), 0),
-                    service.discover(LlmProvider.OPENAI, "test-key"));
+            assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
+                    () -> service.discover(LlmProvider.OPENAI, "test-key")).statusCode());
 
             status.set(401);
             body.set("{\"error\":\"unauthorized\"}");
@@ -283,15 +283,17 @@ class LlmModelDiscoveryServiceTest {
     }
 
     @Test
-    void openAiDiscoveryCountsModelsNotStartedAfterVerificationBudget() throws Exception {
+    void openAiDiscoveryUsesOneCatalogRequestWithoutValidationCalls() throws Exception {
         List<String> models = java.util.stream.IntStream.range(0, 21)
                 .mapToObj(index -> "model-" + index).toList();
         AtomicInteger validations = new AtomicInteger();
-        AtomicInteger clockReads = new AtomicInteger();
+        AtomicInteger catalogRequests = new AtomicInteger();
         ObjectMapper mapper = new ObjectMapper();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/models", exchange -> {
-            byte[] body = mapper.writeValueAsBytes(Map.of("data", models));
+            catalogRequests.incrementAndGet();
+            byte[] body = mapper.writeValueAsBytes(Map.of("data",
+                    models.stream().map(model -> Map.of("id", model)).toList()));
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -314,12 +316,12 @@ class LlmModelDiscoveryServiceTest {
             service.openAiModelsValidationService = new OpenAiModelsValidationService();
             service.openAiModelsValidationService.objectMapper = mapper;
             service.openAiModelsValidationService.chatCompletionsUrl = base + "/chat";
-            service.nanoTime = () -> clockReads.getAndIncrement() < 2
-                    ? 0 : java.time.Duration.ofSeconds(90).toNanos();
-
-            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(models.subList(0, 20), 1),
+            long start = System.nanoTime();
+            assertEquals(new LlmModelDiscoveryService.DiscoveryResult(models, 0),
                     service.discover(LlmProvider.OPENAI, "test-key"));
-            assertEquals(20, validations.get());
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(5)) < 0);
+            assertEquals(1, catalogRequests.get());
+            assertEquals(0, validations.get());
         } finally {
             server.stop(0);
         }

@@ -91,11 +91,14 @@ public class LlmModelDiscoveryService {
         if (provider == LlmProvider.XAI) {
             return xAiModelValidationService.discover(credential, baseUrl);
         }
+        if (provider == LlmProvider.OPENAI) {
+            return openAiModelsValidationService.discover(openAiModelsUrl, credential);
+        }
 
         HttpRequest request;
         try {
             request = switch (provider) {
-                case OPENAI -> bearerRequest(openAiModelsUrl, credential);
+                case OPENAI -> throw new IllegalStateException("OpenAI discovery is handled separately");
                 case GEMINI -> throw new IllegalStateException("Gemini discovery is handled separately");
                 case ANTHROPIC -> HttpRequest.newBuilder()
                         .uri(URI.create(anthropicModelsUrl))
@@ -227,15 +230,6 @@ public class LlmModelDiscoveryService {
         }
     }
 
-    private HttpRequest bearerRequest(String url, String credential) {
-        return HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(Duration.ofSeconds(20))
-                .header("Authorization", "Bearer " + credential)
-                .GET()
-                .build();
-    }
-
     private String separator(String url) {
         return url.contains("?") ? "&" : "?";
     }
@@ -285,21 +279,6 @@ public class LlmModelDiscoveryService {
         List<String> verified = new ArrayList<>();
         int inconclusive = 0;
         long startTime = nanoTime.getAsLong();
-        if (provider == LlmProvider.OPENAI) {
-            for (int start = 0; start < models.size(); start += OpenAiModelsValidationService.MAX_MODELS) {
-                if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
-                    inconclusive += models.size() - start;
-                    break;
-                }
-                List<String> batch = models.subList(start,
-                        Math.min(start + OpenAiModelsValidationService.MAX_MODELS, models.size()));
-                OpenAiModelsValidationResponse result = openAiModelsValidationService.validate(batch, credential);
-                verified.addAll(result.models());
-                inconclusive += result.inconclusive();
-            }
-            return new DiscoveryResult(verified, inconclusive);
-        }
-
         for (int index = 0; index < models.size(); index++) {
             if (nanoTime.getAsLong() - startTime >= VERIFICATION_BUDGET_NANOS) {
                 inconclusive += models.size() - index;
