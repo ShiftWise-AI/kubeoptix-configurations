@@ -92,7 +92,8 @@ public class LlmModelDiscoveryService {
             return xAiModelValidationService.discover(credential, baseUrl);
         }
         if (provider == LlmProvider.OPENAI) {
-            return openAiModelsValidationService.discover(openAiModelsUrl, credential);
+            return openAiModelsValidationService.discover(
+                    OpenAiModelsValidationService.endpoint(baseUrl, openAiModelsUrl, "/models"), credential);
         }
 
         HttpRequest request;

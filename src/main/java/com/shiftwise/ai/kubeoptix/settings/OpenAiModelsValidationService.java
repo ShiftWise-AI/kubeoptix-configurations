@@ -9,10 +9,12 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -28,9 +30,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class OpenAiModelsValidationService {
+    private static final String DEFAULT_BASE_URL = "https://api.openai.com/v1";
     static final int MAX_MODELS = 20;
     static final int MAX_CONCURRENT_REQUESTS = 4;
     static final Semaphore REQUEST_SLOTS = new Semaphore(MAX_CONCURRENT_REQUESTS);
@@ -46,34 +50,127 @@ public class OpenAiModelsValidationService {
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
-    Duration requestTimeout = Duration.ofSeconds(10);
+    Duration requestTimeout = Duration.ofSeconds(15);
     Duration operationTimeout = Duration.ofSeconds(15);
 
     LlmModelDiscoveryService.DiscoveryResult discover(String url, String credential) {
         requireCredential(credential);
-        JsonNode root = send(url, credential, null, System.nanoTime() + operationTimeout.toNanos(), "model discovery");
-        if (!root.isObject() || !root.path("data").isArray()) {
-            throw invalidResponse("model discovery");
-        }
+        long deadline = System.nanoTime() + operationTimeout.toNanos();
         Set<String> models = new LinkedHashSet<>();
-        for (JsonNode item : root.path("data")) {
-            if (!item.isObject() || !item.path("id").isTextual()) {
+        Set<String> cursors = new LinkedHashSet<>();
+        String pageUrl = url;
+        while (true) {
+            JsonNode root = send(pageUrl, credential, null, deadline, "model discovery");
+            if (!root.isObject() || !root.path("data").isArray()
+                    || root.has("has_more") && !root.path("has_more").isBoolean()) {
                 throw invalidResponse("model discovery");
             }
-            String model = item.path("id").textValue();
-            if (!validModel(model) || model.contains(credential)) {
+            String lastId = null;
+            for (JsonNode item : root.path("data")) {
+                if (!item.isObject() || !item.path("id").isTextual()) {
+                    throw invalidResponse("model discovery");
+                }
+                lastId = item.path("id").textValue();
+                String model = lastId.trim();
+                if (model.startsWith("models/")) {
+                    model = model.substring("models/".length());
+                }
+                if (!validModel(model) || model.contains(credential)) {
+                    throw invalidResponse("model discovery");
+                }
+                String lower = model.toLowerCase(Locale.ROOT);
+                if (!List.of("embedding", "moderation", "dall-e", "image", "whisper", "tts", "audio",
+                        "transcribe", "realtime", "video", "sora").stream().anyMatch(lower::contains)
+                        && !unavailable(item)) {
+                    models.add(model);
+                }
+            }
+            if (!root.path("has_more").asBoolean(false)) {
+                return new LlmModelDiscoveryService.DiscoveryResult(List.copyOf(models), 0);
+            }
+            String cursor = root.path("last_id").isTextual() ? root.path("last_id").textValue() : lastId;
+            if (cursor == null || !validModel(cursor) || !cursors.add(cursor)) {
                 throw invalidResponse("model discovery");
             }
-            String lower = model.toLowerCase(Locale.ROOT);
-            if (!List.of("embedding", "moderation", "dall-e", "image", "whisper", "tts", "audio",
-                    "transcribe", "realtime", "davinci", "babbage").stream().anyMatch(lower::contains)) {
-                models.add(model);
+            pageUrl = url + "?after=" + URLEncoder.encode(cursor, StandardCharsets.UTF_8);
+        }
+    }
+
+    static String normalizeBaseUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return DEFAULT_BASE_URL;
+        }
+        URI uri = serviceUri(baseUrl.trim());
+        if (otherProvider(uri)) {
+            return DEFAULT_BASE_URL;
+        }
+        String normalized = baseUrl.trim().replaceAll("/+$", "");
+        while (normalized.endsWith("/v1/v1")) {
+            normalized = normalized.substring(0, normalized.length() - 3);
+        }
+        return normalized.endsWith("/v1") ? normalized : normalized + "/v1";
+    }
+
+    static String endpoint(String requestedBaseUrl, String configuredUrl, String path) {
+        if (requestedBaseUrl != null) {
+            return normalizeBaseUrl(requestedBaseUrl) + path;
+        }
+        if (configuredUrl == null || configuredUrl.isBlank()) {
+            return DEFAULT_BASE_URL + path;
+        }
+        URI uri = serviceUri(configuredUrl);
+        return otherProvider(uri) ? DEFAULT_BASE_URL + path
+                : configuredUrl.replaceAll("(?:/v1){2,}(?=/|$)", "/v1");
+    }
+
+    private static URI serviceUri(String url) {
+        try {
+            URI uri = URI.create(url);
+            if (!uri.isAbsolute() || uri.getHost() == null || uri.getRawUserInfo() != null
+                    || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || !List.of("http", "https").contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException();
+            }
+            return uri;
+        } catch (IllegalArgumentException exception) {
+            throw new LlmModelDiscoveryException(400, "Invalid OpenAI service configuration.");
+        }
+    }
+
+    private static boolean otherProvider(URI uri) {
+        return List.of("generativelanguage.googleapis.com", "api.x.ai")
+                .contains(uri.getHost().toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean unavailable(JsonNode item) {
+        for (String field : List.of("deprecated", "isDeprecated", "is_deprecated", "discontinued",
+                "decommissioned", "retired", "legacy")) {
+            if (item.path(field).asBoolean(false)) {
+                return true;
             }
         }
-        return new LlmModelDiscoveryService.DiscoveryResult(List.copyOf(models), 0);
+        for (String field : List.of("available", "isAvailable", "is_available", "active", "enabled")) {
+            if (item.path(field).isBoolean() && !item.path(field).booleanValue()) {
+                return true;
+            }
+        }
+        for (String field : List.of("status", "state", "availability", "lifecycle")) {
+            String value = item.path(field).asText("").toLowerCase(Locale.ROOT).replace('_', ' ');
+            if (value.matches(".*\\b(deprecated|discontinued|legacy|unavailable|retired|decommissioned|disabled|inactive)\\b.*")
+                    || value.contains("no longer available")) {
+                return true;
+            }
+        }
+        String description = item.path("description").asText("").toLowerCase(Locale.ROOT);
+        return description.matches("(?s).*\\b(?:this |the )?(?:model|version) (?:is |has been )"
+                + "(?:deprecated|discontinued|unavailable|retired|decommissioned|no longer available)\\b.*");
     }
 
     public OpenAiModelsValidationResponse validate(List<String> models, String credential) {
+        return validate(models, credential, null);
+    }
+
+    public OpenAiModelsValidationResponse validate(List<String> models, String credential, String baseUrl) {
         requireCredential(credential);
         if (models == null || models.isEmpty() || models.size() > MAX_MODELS
                 || models.stream().anyMatch(model -> !validModel(model))
@@ -89,7 +186,8 @@ public class OpenAiModelsValidationService {
         try {
             for (int i = 0; i < models.size(); i++) {
                 int index = i;
-                futures.add(completed.submit(() -> validateModel(models.get(index), credential, deadline) ? index : -1));
+                futures.add(completed.submit(() -> validateModel(models.get(index), credential, baseUrl, deadline)
+                        ? index : -1));
             }
             int inconclusive = 0;
             for (int i = 0; i < models.size(); i++) {
@@ -126,18 +224,13 @@ public class OpenAiModelsValidationService {
         }
     }
 
-    private boolean validateModel(String model, String credential, long deadline) {
-        Map<String, Object> function = Map.of(
-                "name", "availability_probe",
-                "description", "Confirm that function calling works.",
-                "parameters", Map.of("type", "object", "properties", Map.of()));
+    private boolean validateModel(String model, String credential, String baseUrl, long deadline) {
         Map<String, Object> body = Map.of(
                 "model", model,
-                "messages", List.of(Map.of("role", "user", "content", "Call the availability_probe function.")),
-                "tools", List.of(Map.of("type", "function", "function", function)),
-                "tool_choice", Map.of("type", "function", "function", Map.of("name", "availability_probe")),
-                "max_completion_tokens", 128);
-        JsonNode root = send(chatCompletionsUrl, credential, body, deadline, "validation");
+                "messages", List.of(Map.of("role", "user", "content", "ping")),
+                "max_tokens", 1);
+        JsonNode root = send(endpoint(baseUrl, chatCompletionsUrl, "/chat/completions"),
+                credential, body, deadline, "validation");
         JsonNode choices = root.path("choices");
         if (!root.isObject() || !choices.isArray() || choices.isEmpty()) {
             throw invalidResponse("validation");
@@ -149,15 +242,7 @@ public class OpenAiModelsValidationService {
                     || message.has("tool_calls") && !message.path("tool_calls").isArray()) {
                 throw invalidResponse("validation");
             }
-            for (JsonNode call : message.path("tool_calls")) {
-                if (!call.isObject() || !call.path("function").isObject()
-                        || !call.path("function").path("name").isTextual()) {
-                    throw invalidResponse("validation");
-                }
-                if ("availability_probe".equals(call.path("function").path("name").textValue())) {
-                    return true;
-                }
-            }
+            return true;
         }
         return false;
     }
@@ -166,7 +251,7 @@ public class OpenAiModelsValidationService {
         try {
             URI uri = URI.create(url);
             if (!uri.isAbsolute() || uri.getHost() == null || uri.getRawUserInfo() != null
-                    || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || uri.getRawFragment() != null
                     || !List.of("http", "https").contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
                 throw new IllegalArgumentException();
             }
@@ -191,7 +276,14 @@ public class OpenAiModelsValidationService {
                 REQUEST_SLOTS.release();
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw providerFailure(response.statusCode(), operation);
+                if (body != null && body.containsKey("max_tokens") && response.statusCode() == 400
+                        && body.get("model").toString().toLowerCase(Locale.ROOT).matches("^(o1|o3|o4|gpt-5).*")
+                        && requiresCompletionTokens(response.body())) {
+                    Map<String, Object> retry = Map.of("model", body.get("model"), "messages", body.get("messages"),
+                            "max_completion_tokens", 1);
+                    return send(url, credential, retry, deadline, operation);
+                }
+                throw providerFailure(response.statusCode(), operation, response.body(), credential);
             }
             JsonNode root = objectMapper.readTree(response.body());
             if (root == null || root.isNull()) {
@@ -212,8 +304,16 @@ public class OpenAiModelsValidationService {
         }
     }
 
-    private static LlmModelDiscoveryException providerFailure(int status, String operation) {
+    private boolean requiresCompletionTokens(String body) {
+        String message = rawProviderMessage(body).toLowerCase(Locale.ROOT);
+        return message.contains("max_tokens") && message.contains("max_completion_tokens")
+                && (message.contains("unsupported") || message.contains("not supported")
+                        || message.contains("not support"));
+    }
+
+    private LlmModelDiscoveryException providerFailure(int status, String operation, String body, String credential) {
         String category = switch (status) {
+            case 400 -> "invalid payload or model";
             case 401, 403 -> "credential or permission rejected";
             case 404 -> "model or endpoint not found";
             case 408, 504 -> "request timed out";
@@ -222,8 +322,28 @@ public class OpenAiModelsValidationService {
         };
         int responseStatus = status == 429 ? 429 : status == 408 || status == 504 ? 504
                 : status >= 500 ? 503 : 502;
+        String detail = rawProviderMessage(body).replace(credential, "[REDACTED]")
+                .replaceAll("(?i)" + Pattern.quote(URLEncoder.encode(credential, StandardCharsets.UTF_8)), "[REDACTED]")
+                .replaceAll("(?i)\\bbearer\\s+[^\\s&,;]+", "Bearer [REDACTED]")
+                .replaceAll("(?i)(api[_ -]?key|authorization|key)(\\s*[:=]\\s*|\\s+)[^\\s&,;]+", "$1$2[REDACTED]")
+                .replaceAll("(?i)\\bsk-[a-z0-9_-]+", "[REDACTED]")
+                .replaceAll("[\\p{Cntrl}]+", " ");
+        if (detail.length() > 500) {
+            detail = detail.substring(0, 500);
+        }
         return new LlmModelDiscoveryException(responseStatus, status,
-                "OpenAI " + operation + " failed: " + category + " (HTTP " + status + ").");
+                "OpenAI " + operation + " failed: " + category + " (HTTP " + status + ")."
+                        + (detail.isBlank() ? "" : " " + detail));
+    }
+
+    private String rawProviderMessage(String body) {
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode message = root == null ? null : root.path("error").path("message");
+            return message != null && message.isTextual() ? message.textValue() : "";
+        } catch (JsonProcessingException exception) {
+            return "";
+        }
     }
 
     private static LlmModelDiscoveryException invalidResponse(String operation) {

@@ -14,7 +14,7 @@ public record LlmModelDiscoveryRequest(
         @Schema(description = "Optional provider credential. Stored credentials are used when omitted.", example = "sk-...")
         @JsonAlias({ "apiKey", "llmApiKey", "token" })
         String credential,
-        @Schema(description = "Optional xAI API base URL.")
+        @Schema(description = "Optional OpenAI or xAI API base URL.")
         @JsonAlias("llmBaseUrl")
         String baseUrl) {
     public LlmModelDiscoveryRequest(LlmProvider provider, String credential) {

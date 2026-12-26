@@ -225,7 +225,7 @@ class OpenAiIntegrationTest {
     }
 
     @Test
-    void endpointsReturnSafeOpenAiErrorsAndDoNotUseAzureBaseUrl() throws Exception {
+    void endpointsUseRequestedOpenAiBaseUrlAndKeepAzureSeparate() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -247,16 +247,90 @@ class OpenAiIntegrationTest {
             resource.llmModelDiscoveryService = discovery;
             resource.openAiModelsValidationService = service;
             Response catalog = resource.discoverLlmModels(new LlmModelDiscoveryRequest(
-                    LlmProvider.OPENAI, KEY, "https://example.openai.azure.com"));
+                    LlmProvider.OPENAI, KEY, url(server)));
             assertEquals(200, catalog.getStatus());
             assertEquals(List.of("gpt-test"), catalog.getEntity());
             Response validation = resource.validateOpenAiModels(
-                    new OpenAiModelsValidationRequest(List.of("gpt-test"), KEY));
+                    new OpenAiModelsValidationRequest(List.of("gpt-test"), KEY, url(server)));
             assertEquals(200, validation.getStatus());
             assertEquals(new OpenAiModelsValidationResponse(List.of("gpt-test"), 1, 0), validation.getEntity());
             assertEquals(400, resource.discoverLlmModels(new LlmModelDiscoveryRequest(
                     LlmProvider.AZURE_OPENAI, KEY, url(server))).getStatus());
             assertEquals(2, calls.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void discoveryPaginatesAndFiltersOnlyExplicitlyIncompatibleOrUnavailableModels() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            assertEquals("Bearer " + KEY, exchange.getRequestHeaders().getFirst("Authorization"));
+            int page = calls.incrementAndGet();
+            if (page == 2) {
+                assertEquals("after=page-1", exchange.getRequestURI().getRawQuery());
+            }
+            String payload = page == 1 ? """
+                    {"has_more":true,"last_id":"page-1","data":[
+                    {"id":"models/gpt-5-nano"},{"id":"o1-preview"},{"id":"gpt-4-turbo"},
+                    {"id":"text-davinci-003"},{"id":"babbage-002"},
+                    {"id":"gpt-embedding"},{"id":"whisper-1"},{"id":"tts-1"},{"id":"dall-e-3"},
+                    {"id":"moderation-latest"},{"id":"audio-only"},{"id":"realtime-1"},
+                    {"id":"image-1"},{"id":"video-1"},{"id":"sora-1"},{"id":"transcribe-1"}]}
+                    """ : """
+                    {"has_more":false,"data":[{"id":"gpt-5-nano"},{"id":"o3-mini"},{"id":"o4"},
+                    {"id":"active-legacy-name","description":"Replaces legacy models."},
+                    {"id":"retired","status":"MODEL_RETIRED"},{"id":"disabled","available":false},
+                    {"id":"old","is_deprecated":true},{"id":"gone","description":"This model is discontinued."}]}
+                    """;
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            OpenAiModelsValidationService service = service(server);
+            LlmModelDiscoveryService discovery = new LlmModelDiscoveryService();
+            discovery.openAiModelsValidationService = service;
+            assertEquals(List.of("gpt-5-nano", "o1-preview", "gpt-4-turbo", "text-davinci-003",
+                    "babbage-002", "o3-mini", "o4", "active-legacy-name"),
+                    discovery.discover(LlmProvider.OPENAI, KEY,
+                            "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/v1/").models());
+            assertEquals(2, calls.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void providerDetailsAreSanitizedForDiscoveryAndValidation() throws Exception {
+        AtomicInteger status = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String payload = "{\"error\":{\"message\":\"Provider detail secret-key Bearer secret-key\"}}";
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status.get(), bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            OpenAiModelsValidationService service = service(server);
+            for (int code : List.of(400, 401, 403, 404, 500)) {
+                status.set(code);
+                for (LlmModelDiscoveryException error : List.of(
+                        assertThrows(LlmModelDiscoveryException.class, () -> service.discover(url(server), KEY)),
+                        assertThrows(LlmModelDiscoveryException.class,
+                                () -> service.validate(List.of("gpt-test"), KEY)))) {
+                    assertEquals(code, error.providerStatusCode());
+                    assertTrue(error.getMessage().contains("Provider detail"));
+                    assertTrue(error.getMessage().contains("HTTP " + code));
+                    assertFalse(error.getMessage().contains(KEY));
+                }
+            }
         } finally {
             server.stop(0);
         }

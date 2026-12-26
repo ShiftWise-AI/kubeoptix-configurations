@@ -207,7 +207,7 @@ as inconclusive, as are individual validation I/O failures. Responses without a 
 call are also counted as inconclusive.
 Verification stops starting new checks after 90 seconds; remaining models are counted as
 inconclusive. In-flight checks and the initial provider catalog request have separate timeouts.
-Gemini discovery follows all catalog pages. Gemini and xAI discovery use model metadata rather
+OpenAI and Gemini discovery follow catalog pagination when provided. OpenAI, Gemini and xAI discovery use model metadata rather
 than per-model generation requests, excluding incompatible modalities and explicitly retired
 models without verifying individual model access. Their errors include sanitized provider error
 messages when available. Other provider errors report the HTTP status without the response body.
@@ -225,11 +225,12 @@ general `llmApiKey`/`llmModel` provider contract. `cursorApiKey` is always maske
 responses and a blank value in create or update payloads clears it. Cursor credentials must not be
 logged or copied into general settings responses.
 
-`POST /system-settings/llm/openai/validate-models` accepts `models` (1–20 unique IDs) and an
-optional `credential`. It sends one billable Chat Completions function-call request per model and
-returns confirmed model IDs in `models`, the number `checked`, and the number `inconclusive`.
-Errors, timeouts, rate limits, and responses without the requested function call are inconclusive,
-not proof that a model is inactive. If omitted, the stored OpenAI credential is used.
+`POST /system-settings/llm/openai/validate-models` accepts `models` (1–20 unique IDs) and optional
+`credential` and `baseUrl`. It sends a minimal, potentially billable Chat Completions request per
+model and returns responding model IDs in `models`, the number `checked`, and `inconclusive`. This
+checks connectivity, not function calling. Provider errors and timeouts are returned as errors.
+Discovery also accepts `baseUrl`. When omitted, the stored OpenAI credential and base URL are used.
+The base URL defaults to `https://api.openai.com/v1`; Gemini and xAI URLs fall back to that default.
 
 `POST /system-settings/llm/gemini/validate` accepts a `model` and an optional `credential`.
 It sends one potentially billable minimal Gemini text generation request and returns `valid` and
