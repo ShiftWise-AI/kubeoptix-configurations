@@ -72,6 +72,10 @@ public class LlmModelDiscoveryService {
     public record DiscoveryResult(List<String> models, int inconclusive) {}
 
     public DiscoveryResult discover(LlmProvider provider, String credential) {
+        return discover(provider, credential, null);
+    }
+
+    public DiscoveryResult discover(LlmProvider provider, String credential, String baseUrl) {
         if (provider == null) {
             throw new LlmModelDiscoveryException(400, "provider must be provided");
         }
@@ -85,7 +89,7 @@ public class LlmModelDiscoveryService {
             return discoverGemini(credential);
         }
         if (provider == LlmProvider.XAI) {
-            return xAiModelValidationService.discover(credential);
+            return xAiModelValidationService.discover(credential, baseUrl);
         }
 
         HttpRequest request;

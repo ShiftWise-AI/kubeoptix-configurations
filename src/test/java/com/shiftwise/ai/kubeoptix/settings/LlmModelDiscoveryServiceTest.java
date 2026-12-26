@@ -26,12 +26,14 @@ class LlmModelDiscoveryServiceTest {
         AtomicInteger status = new AtomicInteger(200);
         AtomicReference<String> body = new AtomicReference<>("{\"data\":[{\"id\":\"gpt-4.1\"}]}");
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/models", exchange -> {
+        com.sun.net.httpserver.HttpHandler catalogHandler = exchange -> {
             byte[] response = body.get().getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status.get(), response.length);
             exchange.getResponseBody().write(response);
             exchange.close();
-        });
+        };
+        server.createContext("/models", catalogHandler);
+        server.createContext("/v1/models", catalogHandler);
         server.createContext("/chat/completions", exchange -> {
             JsonNode request = new ObjectMapper().readTree(exchange.getRequestBody());
             String payload = request.path("model").asText().equals("gpt-4.1")
@@ -50,7 +52,7 @@ class LlmModelDiscoveryServiceTest {
             service.openAiModelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
             service.xAiModelValidationService = new XAiModelValidationService();
             service.xAiModelValidationService.objectMapper = service.objectMapper;
-            service.xAiModelValidationService.modelsUrl = service.openAiModelsUrl;
+            service.xAiModelValidationService.modelsUrl = java.util.Optional.of(service.openAiModelsUrl);
             service.openAiModelsValidationService = new OpenAiModelsValidationService();
             service.openAiModelsValidationService.objectMapper = service.objectMapper;
             service.openAiModelsValidationService.chatCompletionsUrl =
@@ -73,7 +75,8 @@ class LlmModelDiscoveryServiceTest {
             status.set(400);
             SystemSettingsResource resource = new SystemSettingsResource();
             resource.llmModelDiscoveryService = service;
-            Response response = resource.discoverLlmModels(new LlmModelDiscoveryRequest(LlmProvider.XAI, "test-key"));
+            Response response = resource.discoverLlmModels(new LlmModelDiscoveryRequest(LlmProvider.XAI, "test-key",
+                    "http://127.0.0.1:" + server.getAddress().getPort()));
             assertEquals(502, response.getStatus());
             String error = (String) ((Map<?, ?>) response.getEntity()).get("error");
             assertTrue(error.contains("xai"));

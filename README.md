@@ -202,17 +202,15 @@ The request returns a JSON array of model IDs. `credential` is optional when the
 provider credential is already stored in system settings.
 The `X-LLM-Discovery-Inconclusive` response header counts models whose compatibility could
 not be confirmed. They are excluded from the array; retry discovery to check them again.
-For Anthropic and xAI, individual provider 400 and 5xx validation responses are counted
+For Anthropic, individual provider 400 and 5xx validation responses are counted
 as inconclusive, as are individual validation I/O failures. Responses without a confirmed function
 call are also counted as inconclusive.
 Verification stops starting new checks after 90 seconds; remaining models are counted as
 inconclusive. In-flight checks and the initial provider catalog request have separate timeouts.
-Gemini discovery follows all catalog pages and uses model metadata rather than per-model generation
-requests. It excludes unsupported modalities and explicitly retired models; it does not verify
-individual model access. Gemini errors include the sanitized provider error message when available.
-If another provider rejects the request, the `502` JSON response reports the provider's HTTP status
-without exposing its response body or the credential. For the recognized xAI invalid-key error,
-the response also indicates that the API key was rejected.
+Gemini discovery follows all catalog pages. Gemini and xAI discovery use model metadata rather
+than per-model generation requests, excluding incompatible modalities and explicitly retired
+models without verifying individual model access. Their errors include sanitized provider error
+messages when available. Other provider errors report the HTTP status without the response body.
 
 For Azure OpenAI, configure `llmBaseUrl` with the Azure resource endpoint and set `llmModel` to
 the deployment name. Model discovery is unavailable because listing deployments requires Azure
@@ -243,10 +241,12 @@ It sends one potentially billable Anthropic Messages tool-calling request and re
 and `inconclusive`. If omitted, the stored Anthropic credential is used; an explicitly empty
 credential is rejected.
 
-`POST /system-settings/llm/xai/validate` accepts a `model` and an optional `credential`.
-It sends one potentially billable xAI Responses function-calling request with storage disabled
-and returns `valid` and `inconclusive`. If omitted, the stored xAI credential is used; an
-explicitly empty credential is rejected.
+`POST /system-settings/llm/xai/validate` accepts a `model` and optional `credential` and `baseUrl`.
+It sends one potentially billable minimal Chat Completions request and returns `valid` and
+`inconclusive`; it does not verify function calling. The stored xAI credential and base URL are
+used when omitted. Discovery also accepts `baseUrl`. The xAI base URL defaults to
+`https://api.x.ai/v1` and can be configured with `kubeoptix.llm.xai.base-url`; a stored or
+requested base URL takes precedence. An explicitly empty credential is rejected.
 
 Legacy records are detected at runtime while `llmProvider` is null:
 they retain `llmApiKey` and `llmModel`, return `llmProvider: "legacy"`, and are not assumed to use

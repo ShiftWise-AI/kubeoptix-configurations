@@ -1,6 +1,7 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
 import com.sun.net.httpserver.HttpServer;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +12,7 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -28,7 +30,7 @@ class SystemSettingsOpenApiTest {
         public Map<String, String> start() {
             try {
                 server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-                server.createContext("/models", exchange -> {
+                server.createContext("/v1/models", exchange -> {
                     String authorization = exchange.getRequestHeaders().getFirst("Authorization");
                     boolean partial = "Bearer partial-key".equals(authorization);
                     boolean success = "Bearer success-key".equals(authorization) || partial;
@@ -42,7 +44,7 @@ class SystemSettingsOpenApiTest {
                     exchange.getResponseBody().write(body);
                     exchange.close();
                 });
-                server.createContext("/responses", exchange -> {
+                server.createContext("/v1/chat/completions", exchange -> {
                     if ("Bearer invalid-key".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
                         byte[] body = "{\"error\":\"invalid-key private-response\"}".getBytes(StandardCharsets.UTF_8);
                         exchange.sendResponseHeaders(403, body.length);
@@ -57,7 +59,7 @@ class SystemSettingsOpenApiTest {
                         return;
                     }
                     String payload = """
-                            {"status":"completed","output":[{"type":"function_call","name":"availability_probe"}]}
+                            {"choices":[{"message":{"role":"assistant","content":"pong"}}]}
                             """;
                     byte[] body = payload.getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(200, body.length);
@@ -66,9 +68,7 @@ class SystemSettingsOpenApiTest {
                 });
                 server.start();
                 String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-                return Map.of(
-                        "kubeoptix.llm.xai.models-url", baseUrl + "/models",
-                        "kubeoptix.llm.xai.responses-url", baseUrl + "/responses");
+                return Map.of("kubeoptix.llm.xai.base-url", baseUrl);
             } catch (IOException exception) {
                 throw new UncheckedIOException(exception);
             }
@@ -137,8 +137,9 @@ class SystemSettingsOpenApiTest {
         given().contentType("application/json")
                 .body("{\"provider\":\"xai\",\"credential\":\"partial-key\"}")
                 .when().post("/system-settings/llm/models")
-                .then().statusCode(200).header("X-LLM-Discovery-Inconclusive", "1")
-                .body("[0]", equalTo("grok-test"));
+                .then().statusCode(200).header("X-LLM-Discovery-Inconclusive", "0")
+                .body("[0]", equalTo("grok-bad"))
+                .body("[1]", equalTo("grok-test"));
 
         given().contentType("application/json")
                 .body("{\"provider\":\"xai\",\"credential\":\"invalid-key\"}")
@@ -168,5 +169,44 @@ class SystemSettingsOpenApiTest {
                 .then().statusCode(502).body("error", containsString("permission"))
                 .body("error", not(containsString("invalid-key")))
                 .body("error", not(containsString("private-response")));
+    }
+
+    @Test
+    void xaiUsesStoredBaseUrlEvenWithAnExplicitCredential() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/", exchange -> {
+            if ("Bearer supplied-key".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                requests.incrementAndGet();
+            }
+            String body = exchange.getRequestURI().getPath().endsWith("/models")
+                    ? "{\"data\":[{\"id\":\"grok-custom\"}]}"
+                    : "{\"choices\":[{\"message\":{\"content\":\"pong\"}}]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        SystemSettings settings = new SystemSettings();
+        settings.llmProvider = LlmProvider.XAI;
+        settings.llmBaseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/";
+        try {
+            QuarkusTransaction.requiringNew().run(settings::persist);
+            given().contentType("application/json")
+                    .body("{\"provider\":\"xai\",\"credential\":\"supplied-key\"}")
+                    .post("/system-settings/llm/models")
+                    .then().statusCode(200).body("[0]", equalTo("grok-custom"));
+            given().contentType("application/json")
+                    .body("{\"model\":\"grok-custom\",\"credential\":\"supplied-key\"}")
+                    .post("/system-settings/llm/xai/validate")
+                    .then().statusCode(200).body("valid", equalTo(true));
+            org.junit.jupiter.api.Assertions.assertEquals(2, requests.get());
+        } finally {
+            if (settings.id != null) {
+                QuarkusTransaction.requiringNew().run(() -> SystemSettings.deleteById(settings.id));
+            }
+            server.stop(0);
+        }
     }
 }

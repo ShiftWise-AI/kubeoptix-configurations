@@ -1,30 +1,27 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.core.JsonProcessingException;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletionService;
-import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -32,183 +29,180 @@ import java.util.concurrent.TimeUnit;
 public class XAiModelValidationService {
     static final int MAX_CONCURRENT_REQUESTS = 4;
     static final Semaphore REQUEST_SLOTS = new Semaphore(MAX_CONCURRENT_REQUESTS);
+    private static final String DEFAULT_BASE_URL = "https://api.x.ai/v1";
 
     @Inject
     ObjectMapper objectMapper;
 
-    @Inject
-    @ConfigProperty(name = "kubeoptix.llm.xai.models-url", defaultValue = "https://api.x.ai/v1/models")
-    String modelsUrl;
+    @ConfigProperty(name = "kubeoptix.llm.xai.base-url")
+    Optional<String> configuredBaseUrl = Optional.empty();
 
-    @Inject
-    @ConfigProperty(name = "kubeoptix.llm.xai.responses-url", defaultValue = "https://api.x.ai/v1/responses")
-    String responsesUrl;
+    @ConfigProperty(name = "kubeoptix.llm.xai.models-url")
+    Optional<String> modelsUrl = Optional.empty();
+
+    @ConfigProperty(name = "kubeoptix.llm.xai.responses-url")
+    Optional<String> responsesUrl = Optional.empty();
 
     private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
+            .connectTimeout(Duration.ofSeconds(5))
             .build();
-    Duration discoveryTimeout = Duration.ofSeconds(20);
-    Duration validationTimeout = Duration.ofSeconds(30);
-    Duration verificationBudget = Duration.ofSeconds(30);
+    Duration discoveryTimeout = Duration.ofSeconds(15);
+    Duration validationTimeout = Duration.ofSeconds(15);
 
-    private record Verification(int index, boolean valid) {}
+    @RegisterForReflection
+    record ChatMessage(String role, String content) {}
 
-    private static class CredentialRejectedException extends LlmModelDiscoveryException {
-        CredentialRejectedException(String message) {
-            super(502, 400, message);
-        }
-    }
+    @RegisterForReflection
+    record ChatRequest(String model, List<ChatMessage> messages,
+            @com.fasterxml.jackson.annotation.JsonProperty("max_tokens") int maxTokens) {}
 
     public LlmModelDiscoveryService.DiscoveryResult discover(String credential) {
+        return discover(credential, null);
+    }
+
+    public LlmModelDiscoveryService.DiscoveryResult discover(String credential, String baseUrl) {
         requireCredential(credential);
-        JsonNode root = send(modelsUrl, credential, null, discoveryTimeout, "model discovery");
+        JsonNode root = send(endpoint(baseUrl, "/models", modelsUrl), credential, null, discoveryTimeout,
+                "model discovery");
         if (!root.isObject() || !root.path("data").isArray()) {
             throw invalidResponse("model discovery");
         }
         Set<String> models = new LinkedHashSet<>();
         for (JsonNode item : root.path("data")) {
-            if (!item.isObject() || !item.path("id").isTextual()
-                    || !validModel(item.path("id").asText())) {
+            if (!item.isObject() || !item.path("id").isTextual()) {
                 throw invalidResponse("model discovery");
             }
-            JsonNode context = item.path("context_length");
-            if (!context.isMissingNode() && !context.isNull()
-                    && (!context.isIntegralNumber() || !context.canConvertToLong() || context.asLong() < 0)) {
+            String model = item.path("id").asText().trim();
+            if (model.startsWith("models/")) {
+                model = model.substring("models/".length());
+            }
+            if (!validModel(model) || model.equals(credential)) {
                 throw invalidResponse("model discovery");
             }
-            String model = item.path("id").asText();
-            if (model.equals(credential)) {
-                throw invalidResponse("model discovery");
+            if (!unavailable(item) && supportsText(item, model)) {
+                models.add(model);
             }
-            String lower = model.toLowerCase(Locale.ROOT);
-            if (List.of("embedding", "aqa", "imagen", "imagine", "image", "video", "veo", "tts",
-                    "audio", "voice", "whisper", "robotics").stream().anyMatch(lower::contains)
-                    || !context.isMissingNode() && !context.isNull() && context.asLong() < 32768
-                    || item.hasNonNull("image_price") && !item.hasNonNull("completion_text_token_price")) {
-                continue;
-            }
-            models.add(model);
         }
-        return verifyModels(new ArrayList<>(models), credential);
+        return new LlmModelDiscoveryService.DiscoveryResult(List.copyOf(models), 0);
     }
 
     public boolean validate(String model, String credential) {
-        return validate(model, credential, validationTimeout);
+        return validate(model, credential, null);
     }
 
-    private boolean validate(String model, String credential, Duration timeout) {
+    public boolean validate(String model, String credential, String baseUrl) {
         requireCredential(credential);
         if (!validModel(model)) {
             throw new LlmModelDiscoveryException(400, "A valid xAI model ID is required.");
         }
-
-        Map<String, Object> tool = Map.of(
-                "type", "function",
-                "name", "availability_probe",
-                "description", "Confirm that function calling works.",
-                "parameters", Map.of(
-                        "type", "object",
-                        "properties", Map.of("status", Map.of("type", "string")),
-                        "required", List.of("status")));
-        Map<String, Object> body = Map.of(
-                "model", model,
-                "input", List.of(Map.of("role", "user", "content", "Call availability_probe with status ok.")),
-                "tools", List.of(tool),
-                "tool_choice", Map.of("type", "function", "name", "availability_probe"),
-                "max_output_tokens", 1024,
-                "store", false);
-
-        JsonNode root = send(responsesUrl, credential, body, timeout, "validation");
-        if (!root.isObject() || !root.path("status").isTextual() || !root.path("output").isArray()) {
+        ChatRequest body = new ChatRequest(model, List.of(new ChatMessage("user", "ping")), 1);
+        JsonNode root = send(endpoint(baseUrl, "/chat/completions", responsesUrl), credential, body,
+                validationTimeout, "validation");
+        if (!root.isObject() || !root.path("choices").isArray() || root.path("choices").isEmpty()
+                || !root.path("choices").get(0).path("message").isObject()) {
             throw invalidResponse("validation");
         }
-        for (JsonNode item : root.path("output")) {
-            if (!item.isObject() || !item.path("type").isTextual()) {
-                throw invalidResponse("validation");
+        return true;
+    }
+
+    static String normalizeBaseUrl(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return DEFAULT_BASE_URL;
+        }
+        try {
+            URI uri = URI.create(baseUrl.trim());
+            if (!uri.isAbsolute() || uri.getHost() == null || uri.getRawUserInfo() != null
+                    || uri.getRawFragment() != null || uri.getRawQuery() != null
+                    || !List.of("http", "https").contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException();
             }
-            if ("completed".equals(root.path("status").asText())
-                    && "function_call".equals(item.path("type").asText())
-                    && "availability_probe".equals(item.path("name").asText())) {
+            if (List.of("generativelanguage.googleapis.com", "api.openai.com")
+                    .contains(uri.getHost().toLowerCase(Locale.ROOT))) {
+                return DEFAULT_BASE_URL;
+            }
+            String normalized = baseUrl.trim().replaceAll("/+$", "");
+            while (normalized.endsWith("/v1/v1")) {
+                normalized = normalized.substring(0, normalized.length() - 3);
+            }
+            return normalized.endsWith("/v1") ? normalized : normalized + "/v1";
+        } catch (IllegalArgumentException exception) {
+            throw new LlmModelDiscoveryException(400, "Invalid xAI service configuration.");
+        }
+    }
+
+    private String endpoint(String requestedBaseUrl, String path, Optional<String> legacyUrl) {
+        if (requestedBaseUrl != null) {
+            return normalizeBaseUrl(requestedBaseUrl) + path;
+        }
+        if (configuredBaseUrl.isPresent()) {
+            return normalizeBaseUrl(configuredBaseUrl.get()) + path;
+        }
+        if (legacyUrl.isPresent()) {
+            String url = legacyUrl.get();
+            URI uri;
+            try {
+                uri = URI.create(url);
+            } catch (IllegalArgumentException exception) {
+                throw new LlmModelDiscoveryException(400, "Invalid xAI service configuration.");
+            }
+            if (uri.getHost() != null && List.of("generativelanguage.googleapis.com", "api.openai.com")
+                    .contains(uri.getHost().toLowerCase(Locale.ROOT))) {
+                return DEFAULT_BASE_URL + path;
+            }
+            if ("/chat/completions".equals(path) && url.endsWith("/responses")) {
+                return url.substring(0, url.length() - "/responses".length()) + path;
+            }
+            return url;
+        }
+        return DEFAULT_BASE_URL + path;
+    }
+
+    private static boolean unavailable(JsonNode item) {
+        for (String field : List.of("deprecated", "is_deprecated", "decommissioned", "discontinued", "retired", "legacy")) {
+            if (item.path(field).asBoolean(false)) {
                 return true;
             }
         }
-        return false;
+        for (String field : List.of("available", "is_available", "active", "enabled")) {
+            if (item.path(field).isBoolean() && !item.path(field).booleanValue()) {
+                return true;
+            }
+        }
+        String status = item.path("status").asText("").trim().toLowerCase(Locale.ROOT);
+        return List.of("deprecated", "decommissioned", "retired", "legacy", "unavailable", "disabled",
+                "inactive", "discontinued").contains(status);
     }
 
-    private LlmModelDiscoveryService.DiscoveryResult verifyModels(List<String> models, String credential) {
-        if (models.isEmpty()) {
-            return new LlmModelDiscoveryService.DiscoveryResult(List.of(), 0);
-        }
-        long start = System.nanoTime();
-        boolean[] verified = new boolean[models.size()];
-        int completed = 0;
-        int next = 0;
-        List<Future<Verification>> futures = new ArrayList<>();
-        var executor = Executors.newFixedThreadPool(MAX_CONCURRENT_REQUESTS);
-        CompletionService<Verification> results = new ExecutorCompletionService<>(executor);
-        try {
-            while (completed < models.size()) {
-                while (next < models.size() && next - completed < MAX_CONCURRENT_REQUESTS) {
-                    int index = next++;
-                    futures.add(results.submit(() -> {
-                        long remaining = verificationBudget.toNanos() - (System.nanoTime() - start);
-                        if (remaining <= 0) {
-                            return new Verification(index, false);
-                        }
-                        try {
-                            return new Verification(index, validate(models.get(index), credential,
-                                    Duration.ofNanos(Math.min(remaining, validationTimeout.toNanos()))));
-                        } catch (LlmModelDiscoveryException exception) {
-                            if ((exception.providerStatusCode() == 400
-                                    && !(exception instanceof CredentialRejectedException))
-                                    || exception.providerStatusCode() == 404 || exception.statusCode() == 504) {
-                                return new Verification(index, false);
-                            }
-                            throw exception;
-                        }
-                    }));
+    private static boolean supportsText(JsonNode item, String model) {
+        JsonNode outputs = item.path("output_modalities");
+        if (outputs.isArray() && !outputs.isEmpty()) {
+            boolean allNonText = true;
+            for (JsonNode output : outputs) {
+                if ("text".equalsIgnoreCase(output.asText()) || "json".equalsIgnoreCase(output.asText())) {
+                    return true;
                 }
-                long remaining = verificationBudget.toNanos() - (System.nanoTime() - start);
-                if (remaining <= 0) {
-                    break;
+                if (!List.of("image", "video", "audio", "embedding", "vision")
+                        .contains(output.asText().toLowerCase(Locale.ROOT))) {
+                    allNonText = false;
                 }
-                Future<Verification> future = results.poll(remaining, TimeUnit.NANOSECONDS);
-                if (future == null) {
-                    break;
-                }
-                Verification result = future.get();
-                verified[result.index()] = result.valid();
-                completed++;
             }
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new LlmModelDiscoveryException(502, "xAI model discovery was interrupted.");
-        } catch (ExecutionException exception) {
-            if (exception.getCause() instanceof LlmModelDiscoveryException failure) {
-                throw failure;
-            }
-            throw new LlmModelDiscoveryException(502, "xAI model verification failed.");
-        } finally {
-            futures.forEach(future -> future.cancel(true));
-            executor.shutdownNow();
-        }
-        List<String> confirmed = new ArrayList<>();
-        for (int i = 0; i < models.size(); i++) {
-            if (verified[i]) {
-                confirmed.add(models.get(i));
+            if (allNonText) {
+                return false;
             }
         }
-        return new LlmModelDiscoveryService.DiscoveryResult(confirmed, models.size() - confirmed.size());
+        String lower = model.toLowerCase(Locale.ROOT);
+        return !lower.matches(".*(?:^|[-_.])(?:embeddings?|image|video|audio|tts|whisper|vision-only)"
+                + "(?:$|[-_.]).*");
     }
 
-    private JsonNode send(String url, String credential, Map<String, Object> body, Duration timeout, String operation) {
+    private JsonNode send(String url, String credential, ChatRequest body, Duration timeout, String operation) {
         long start = System.nanoTime();
         try {
             URI uri = URI.create(url);
             if (!uri.isAbsolute() || uri.getHost() == null || uri.getRawUserInfo() != null
                     || uri.getRawFragment() != null || uri.getRawQuery() != null
                     || !List.of("http", "https").contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
-                throw new IllegalArgumentException("Invalid service URL");
+                throw new IllegalArgumentException();
             }
             if (!REQUEST_SLOTS.tryAcquire(timeout.toNanos(), TimeUnit.NANOSECONDS)) {
                 throw new LlmModelDiscoveryException(504, "xAI " + operation + " timed out waiting for capacity.");
@@ -231,7 +225,7 @@ public class XAiModelValidationService {
             }
             int status = response.statusCode();
             if (status < 200 || status >= 300) {
-                throw providerFailure(status, operation, response.body());
+                throw providerFailure(status, operation, response.body(), credential);
             }
             JsonNode root = objectMapper.readTree(response.body());
             if (root == null) {
@@ -252,10 +246,10 @@ public class XAiModelValidationService {
         }
     }
 
-    private LlmModelDiscoveryException providerFailure(int status, String operation, String body) {
+    private LlmModelDiscoveryException providerFailure(int status, String operation, String body, String credential) {
         String category = switch (status) {
-            case 400 -> invalidApiKey(body) ? "The xAI API key was rejected" : "request or credential rejected";
-            case 401, 403 -> "credential or permission rejected";
+            case 400 -> "invalid payload or model";
+            case 401, 403 -> "API key or permission rejected";
             case 404 -> "model or endpoint not found";
             case 408, 504 -> "request timed out";
             case 429 -> "quota or rate limit reached";
@@ -263,19 +257,28 @@ public class XAiModelValidationService {
         };
         int responseStatus = status == 429 ? 429 : status == 408 || status == 504 ? 504
                 : status >= 500 ? 503 : 502;
-        String message = "LLM provider xai returned HTTP " + status + " during " + operation + ": " + category + ".";
-        return status == 400 && "The xAI API key was rejected".equals(category)
-                ? new CredentialRejectedException(message) : new LlmModelDiscoveryException(responseStatus, status, message);
-    }
-
-    private boolean invalidApiKey(String body) {
+        String detail = "";
         try {
             JsonNode root = objectMapper.readTree(body);
-            return root != null && "Incorrect API key provided. You can obtain an API key from https://console.x.ai."
-                    .equals(root.path("error").asText());
+            JsonNode message = root == null ? null : root.path("error").path("message");
+            if (message != null && message.isTextual()) {
+                String safe = message.asText().replace(credential, "[REDACTED]")
+                        .replace(URLEncoder.encode(credential, StandardCharsets.UTF_8), "[REDACTED]")
+                        .replaceAll("(?i)bearer\\s+\\S+", "Bearer [REDACTED]")
+                        .replaceAll("(?i)(api[_ -]?key|authorization|token|password|secret)\\s*[:=]\\s*\\S+",
+                                "$1=[REDACTED]")
+                        .replaceAll("(?i)\\b(?:sk|xai)-[a-z0-9_-]+", "[REDACTED]")
+                        .replaceAll("[\\p{Cntrl}]", " ");
+                detail = " " + safe.substring(0, Math.min(safe.length(), 500));
+            } else if (root != null && root.path("error").isTextual()
+                    && root.path("error").asText().startsWith("Incorrect API key provided.")) {
+                category = "The xAI API key was rejected";
+            }
         } catch (JsonProcessingException | IllegalArgumentException exception) {
-            return false;
+            // The status remains useful when the provider error body is not JSON.
         }
+        return new LlmModelDiscoveryException(responseStatus, status,
+                "LLM provider xai returned HTTP " + status + " during " + operation + ": " + category + "." + detail);
     }
 
     private static void requireCredential(String credential) {
@@ -285,7 +288,9 @@ public class XAiModelValidationService {
     }
 
     private static boolean validModel(String model) {
-        return model != null && model.length() <= 160 && model.matches("[A-Za-z0-9._-]+");
+        return model != null && !model.isBlank() && model.length() <= 512
+                && !model.contains("..") && model.equals(model.trim())
+                && model.chars().noneMatch(Character::isISOControl);
     }
 
     private static LlmModelDiscoveryException invalidResponse(String operation) {
