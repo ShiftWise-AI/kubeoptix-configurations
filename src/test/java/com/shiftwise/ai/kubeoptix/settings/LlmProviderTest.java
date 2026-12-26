@@ -137,4 +137,32 @@ class LlmProviderTest {
         assertEquals(LlmCredentialAction.SET, request.llmCredentialAction());
         assertEquals("cursor-provider-secret", request.llmApiKey());
     }
+
+    @Test
+    void settingsRequestAcceptsAFullFormResponse() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        SystemSettingsRequest request = mapper.readValue("""
+                {
+                  "id":"7a0c6a7a-01b7-4da8-8c8a-d4389f693d78",
+                  "language":"pt-BR",
+                  "cursorApiKey":null,
+                  "cursorModel":"gpt-4.1",
+                  "llmApiKey":null,
+                  "llmModel":"gemini-2.5-flash",
+                  "llmBaseUrl":"https://generativelanguage.googleapis.com",
+                  "llmProvider":"gemini",
+                  "llmCredential":{"configured":true,"masked":"****"},
+                  "status":"active",
+                  "defaultExtractionMethod":"llm",
+                  "anonymizeApplicationLogs":true,
+                  "hasLogo":false,
+                  "createdAt":"2026-08-22T21:30:00"
+                }
+                """, SystemSettingsRequest.class);
+
+        assertEquals("pt-BR", request.language());
+        assertEquals("gemini-2.5-flash", request.llmModel());
+        assertEquals(LlmProvider.GEMINI, request.llmProvider());
+        assertEquals(true, request.anonymizeApplicationLogs().booleanValue());
+    }
 }

@@ -1,5 +1,6 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -8,15 +9,24 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class GeminiModelValidationService {
+    static final int MAX_CONCURRENT_REQUESTS = 4;
+    static final Semaphore REQUEST_SLOTS = new Semaphore(MAX_CONCURRENT_REQUESTS);
     @Inject
     ObjectMapper objectMapper;
 
@@ -26,78 +36,168 @@ public class GeminiModelValidationService {
     String modelsUrl;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
+            .connectTimeout(Duration.ofSeconds(5))
             .build();
+    Duration requestTimeout = Duration.ofSeconds(15);
 
     public boolean validate(String model, String credential) {
         if (credential == null || credential.isBlank()) {
             throw new LlmModelDiscoveryException(400, "A Gemini credential is required.");
         }
-        if (model == null || model.length() > 160 || !model.matches("[A-Za-z0-9._-]+")) {
+        String modelId = model != null && model.startsWith("models/") ? model.substring(7) : model;
+        if (modelId == null || modelId.length() > 160 || !modelId.matches("[A-Za-z0-9._-]+")) {
             throw new LlmModelDiscoveryException(400, "A valid Gemini model ID is required.");
         }
 
-        Map<String, Object> function = Map.of(
-                "name", "availability_probe",
-                "description", "Confirm that function calling works.",
-                "parameters", Map.of(
-                        "type", "OBJECT",
-                        "properties", Map.of("status", Map.of("type", "STRING")),
-                        "required", List.of("status")));
         Map<String, Object> body = Map.of(
                 "contents", List.of(Map.of("role", "user", "parts",
-                        List.of(Map.of("text", "Call availability_probe with status ok.")))),
-                "tools", List.of(Map.of("functionDeclarations", List.of(function))),
-                "toolConfig", Map.of("functionCallingConfig",
-                        Map.of("mode", "ANY", "allowedFunctionNames", List.of("availability_probe"))),
-                "generationConfig", Map.of("maxOutputTokens", 1024));
+                        List.of(Map.of("text", "ping")))),
+                "generationConfig", Map.of("maxOutputTokens", 1));
 
         try {
-            String base = modelsUrl.endsWith("/") ? modelsUrl.substring(0, modelsUrl.length() - 1) : modelsUrl;
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(base + "/" + model + ":generateContent"))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("x-goog-api-key", credential)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 429) {
-                throw new LlmModelDiscoveryException(429, 429, "Gemini quota or rate limit reached.");
+            String base = modelsUrl(modelsUrl);
+            long start = System.nanoTime();
+            if (!REQUEST_SLOTS.tryAcquire(requestTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
+                throw new LlmModelDiscoveryException(504, "Gemini validation timed out waiting for capacity.");
+            }
+            HttpResponse<String> response;
+            try {
+                long remaining = requestTimeout.toNanos() - (System.nanoTime() - start);
+                if (remaining <= 0) {
+                    throw new LlmModelDiscoveryException(504, "Gemini validation timed out waiting for capacity.");
+                }
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(base + "/" + modelId + ":generateContent"))
+                        .timeout(Duration.ofNanos(remaining))
+                        .header("x-goog-api-key", credential)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                        .build();
+                response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            } finally {
+                REQUEST_SLOTS.release();
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new LlmModelDiscoveryException(502, response.statusCode(),
-                        "Gemini validation failed with HTTP " + response.statusCode()
-                                + ". Compatibility could not be confirmed; check the credential, model, account, "
-                                + "endpoint and function-calling request.");
+                throw providerFailure(response.statusCode(), "validation", response.body(), objectMapper, credential);
             }
             JsonNode root = objectMapper.readTree(response.body());
-            if (root == null) {
+            if (root == null || !root.isObject() || !root.path("candidates").isArray()
+                    || root.path("candidates").isEmpty()) {
                 throw new LlmModelDiscoveryException(502, "Gemini returned an invalid response.");
             }
-            JsonNode candidates = root.path("candidates");
-            if (candidates.isArray() && !candidates.isEmpty()) {
-                JsonNode candidate = candidates.get(0);
-                String finishReason = candidate.path("finishReason").asText();
-                if (!"MAX_TOKENS".equals(finishReason) && !"LENGTH".equals(finishReason)) {
-                    JsonNode parts = candidate.path("content").path("parts");
-                    if (parts.isArray()) {
-                        for (JsonNode part : parts) {
-                            if ("availability_probe".equals(part.path("functionCall").path("name").asText())) {
-                                return true;
-                            }
-                        }
-                    }
+            JsonNode candidate = root.path("candidates").get(0);
+            String finishReason = candidate.path("finishReason").asText();
+            if ("MAX_TOKENS".equals(finishReason) || "LENGTH".equals(finishReason)) {
+                return true;
+            }
+            if (!finishReason.isEmpty() && !"STOP".equals(finishReason)) {
+                return false;
+            }
+            JsonNode parts = candidate.path("content").path("parts");
+            if (!parts.isArray() || parts.isEmpty()) {
+                throw new LlmModelDiscoveryException(502, "Gemini returned an invalid response.");
+            }
+            for (JsonNode part : parts) {
+                if (part.path("text").isTextual()) {
+                    return true;
                 }
             }
             return false;
         } catch (IllegalArgumentException exception) {
-            throw new LlmModelDiscoveryException(400, "Invalid Gemini credential or service configuration.", exception);
+            throw new LlmModelDiscoveryException(400, "Invalid Gemini credential or service configuration.");
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new LlmModelDiscoveryException(502, "Gemini validation was interrupted.", exception);
+        } catch (HttpTimeoutException exception) {
+            throw new LlmModelDiscoveryException(504, "Gemini validation timed out.", exception);
+        } catch (JsonProcessingException exception) {
+            throw new LlmModelDiscoveryException(502, "Gemini returned an invalid response.");
         } catch (IOException exception) {
-            throw new LlmModelDiscoveryException(502, "Gemini validation failed or returned an invalid response.", exception);
+            throw new LlmModelDiscoveryException(503, "Gemini validation service is unavailable.");
         }
+    }
+
+    static String modelsUrl(String configured) {
+        URI uri = URI.create(configured);
+        if (!uri.isAbsolute() || uri.getHost() == null || uri.getRawUserInfo() != null
+                || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || !List.of("http", "https").contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("Invalid Gemini URL");
+        }
+        String path = uri.getRawPath().replaceAll("/+$", "");
+        boolean hadModels = false;
+        boolean hadVersion = false;
+        while (path.endsWith("/models") || path.endsWith("/v1beta")) {
+            if (path.endsWith("/models")) {
+                hadModels = true;
+                path = path.substring(0, path.length() - "/models".length());
+            } else {
+                hadVersion = true;
+                path = path.substring(0, path.length() - "/v1beta".length());
+            }
+        }
+        if (hadVersion || !hadModels && path.isEmpty()) {
+            path += "/v1beta";
+        }
+        return uri.getScheme() + "://" + uri.getRawAuthority() + path + "/models";
+    }
+
+    static LlmModelDiscoveryException providerFailure(int status, String operation, String body, ObjectMapper mapper,
+            String credential) {
+        int responseStatus = status == 429 ? 429 : status >= 500 ? 503 : 502;
+        String category = switch (status) {
+            case 401, 403 -> "credential or permission rejected";
+            case 400 -> invalidApiKey(body, mapper) ? "credential rejected" : "invalid payload or credential";
+            case 404 -> "model or URL not found";
+            case 429 -> "quota or rate limit reached";
+            default -> status >= 500 ? "service unavailable" : "request rejected";
+        };
+        String detail = providerMessage(body, mapper, credential);
+        return new LlmModelDiscoveryException(responseStatus, status,
+                "Gemini " + operation + " failed: " + category + " (HTTP " + status + ")."
+                        + (detail.isBlank() ? "" : " " + detail));
+    }
+
+    private static String providerMessage(String body, ObjectMapper mapper, String credential) {
+        if (body == null || body.isBlank()) {
+            return "";
+        }
+        try {
+            JsonNode root = mapper.readTree(body);
+            if (root == null) {
+                return "";
+            }
+            JsonNode message = root.path("error").path("message");
+            if (!message.isTextual()) {
+                return "";
+            }
+            String sanitized = message.asText().replace(credential, "[REDACTED]")
+                    .replaceAll("(?i)" + Pattern.quote(URLEncoder.encode(credential, StandardCharsets.UTF_8)),
+                            "[REDACTED]")
+                    .replaceAll("(?i)\\bbearer\\s+[^\\s&,;]+", "Bearer [REDACTED]")
+                    .replaceAll("(?i)(api[_ -]?key|x-goog-api-key|authorization|bearer|key)(\\s*[:=]\\s*|\\s+)[^\\s&,;]+",
+                            "$1$2[REDACTED]")
+                    .replaceAll("[\\p{Cntrl}]+", " ");
+            return sanitized.length() > 500 ? sanitized.substring(0, 500) : sanitized;
+        } catch (JsonProcessingException exception) {
+            return "";
+        }
+    }
+
+    private static boolean invalidApiKey(String body, ObjectMapper mapper) {
+        try {
+            JsonNode root = mapper.readTree(body);
+            if (root != null) {
+                for (JsonNode detail : root.path("error").path("details")) {
+                    if ("API_KEY_INVALID".equals(detail.path("reason").asText())
+                            || "API_KEY_EXPIRED".equals(detail.path("reason").asText())) {
+                        return true;
+                    }
+                }
+            }
+        } catch (JsonProcessingException exception) {
+            return false;
+        }
+        return false;
     }
 }

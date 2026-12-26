@@ -195,8 +195,8 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/models")
     @Operation(summary = "Discover available LLM models",
-            description = "Returns models reported by the selected provider that are verified against the account with a function-calling request. "
-                    + "Verification requests may incur provider charges. Uses the supplied credential or stored credential.")
+            description = "Returns available provider models. Gemini discovery uses catalog metadata; other providers "
+                    + "use potentially billable function-calling requests. Uses the supplied or stored credential.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
     @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
@@ -259,8 +259,8 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/gemini/validate")
     @Operation(summary = "Validate a Gemini model",
-            description = "Tests one model with a potentially billable generateContent function-calling request.")
-    @APIResponse(responseCode = "200", description = "Whether the function call was confirmed or inconclusive.")
+            description = "Tests one model with a potentially billable minimal generateContent request.")
+    @APIResponse(responseCode = "200", description = "Whether the model responded or the check was inconclusive.")
     @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
     public Response validateGeminiModel(GeminiModelValidationRequest request) {
         if (request == null) {
@@ -434,7 +434,9 @@ public class SystemSettingsResource {
         if (request.llmModel() != null) {
             settings.llmModel = validateModel(request.llmModel());
         }
-        settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
+        if (request.llmBaseUrl() != null) {
+            settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
+        }
         applyCredential(request, settings);
     }
 
@@ -481,8 +483,10 @@ public class SystemSettingsResource {
                 case LEGACY -> false;
             };
             if (!compatible) {
-                throw new BadRequestException("The selected model did not confirm function-calling support. "
-                        + "Refresh the model list and select a verified model.");
+                throw new BadRequestException(provider == LlmProvider.GEMINI
+                        ? "The selected Gemini model did not respond to the connection test."
+                        : "The selected model did not confirm function-calling support. "
+                                + "Refresh the model list and select a verified model.");
             }
         } catch (LlmModelDiscoveryException exception) {
             if (exception.providerStatusCode() == 404) {
