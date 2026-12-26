@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.eclipse.microprofile.openapi.annotations.media.Schema;
 import org.eclipse.microprofile.openapi.annotations.enums.SchemaType;
 
-@JsonIgnoreProperties(ignoreUnknown = false)
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record SystemSettingsRequest(
         @Schema(description = "Default language as a BCP 47 language tag.", example = "pt-BR",
                 pattern = "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$")

@@ -434,7 +434,9 @@ public class SystemSettingsResource {
         if (request.llmModel() != null) {
             settings.llmModel = validateModel(request.llmModel());
         }
-        settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
+        if (request.llmBaseUrl() != null) {
+            settings.llmBaseUrl = validateBaseUrl(request.llmBaseUrl());
+        }
         applyCredential(request, settings);
     }
 
