@@ -195,8 +195,8 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/models")
     @Operation(summary = "Discover available LLM models",
-            description = "Returns available provider models. Gemini discovery uses catalog metadata; other providers "
-                    + "use potentially billable function-calling requests. Uses the supplied or stored credential.")
+            description = "Returns available provider models. Gemini and xAI discovery use catalog metadata; "
+                    + "other providers use potentially billable function-calling requests.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON,
             schema = @Schema(implementation = LlmModelDiscoveryRequest.class)))
     @APIResponse(responseCode = "200", description = "Available model IDs.", content = @Content(mediaType = MediaType.APPLICATION_JSON,
@@ -210,17 +210,23 @@ public class SystemSettingsResource {
         }
 
         String credential = request.credential();
-        if (credential == null || credential.isBlank()) {
+        String baseUrl = request.baseUrl();
+        if (credential == null || credential.isBlank() || request.provider() == LlmProvider.XAI && baseUrl == null) {
             SystemSettings settings = findSettings();
             if (settings != null
                     && (settings.llmProvider == null || settings.llmProvider == request.provider())) {
-                credential = settings.llmApiKey;
+                if (credential == null || credential.isBlank()) {
+                    credential = settings.llmApiKey;
+                }
+                if (request.provider() == LlmProvider.XAI && baseUrl == null) {
+                    baseUrl = settings.llmBaseUrl;
+                }
             }
         }
 
         try {
             LlmModelDiscoveryService.DiscoveryResult result =
-                    llmModelDiscoveryService.discover(request.provider(), credential);
+                    llmModelDiscoveryService.discover(request.provider(), credential, baseUrl);
             return Response.ok(result.models())
                     .header("X-LLM-Discovery-Inconclusive", result.inconclusive())
                     .build();
@@ -309,22 +315,28 @@ public class SystemSettingsResource {
     @POST
     @Path("/llm/xai/validate")
     @Operation(summary = "Validate an xAI model",
-            description = "Tests one model with a potentially billable Responses function-calling request.")
-    @APIResponse(responseCode = "200", description = "Whether the function call was confirmed or inconclusive.")
+            description = "Tests one model with a potentially billable minimal Chat Completions request.")
+    @APIResponse(responseCode = "200", description = "Whether the model responded.")
     @APIResponse(responseCode = "400", description = "Invalid model ID or missing credential.")
     public Response validateXAiModel(XAiModelValidationRequest request) {
         if (request == null) {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "A request is required.")).build();
         }
         String credential = request.credential();
-        if (credential == null) {
+        String baseUrl = request.baseUrl();
+        if (credential == null || baseUrl == null) {
             SystemSettings settings = findSettings();
             if (settings != null && settings.llmProvider == LlmProvider.XAI) {
-                credential = settings.llmApiKey;
+                if (credential == null) {
+                    credential = settings.llmApiKey;
+                }
+                if (baseUrl == null) {
+                    baseUrl = settings.llmBaseUrl;
+                }
             }
         }
         try {
-            boolean valid = xAiModelValidationService.validate(request.model(), credential);
+            boolean valid = xAiModelValidationService.validate(request.model(), credential, baseUrl);
             return Response.ok(Map.of("valid", valid, "inconclusive", !valid)).build();
         } catch (LlmModelDiscoveryException exception) {
             return Response.status(exception.statusCode()).entity(Map.of("error", exception.getMessage())).build();
@@ -476,7 +488,9 @@ public class SystemSettingsResource {
                         .contains(model);
                 case GEMINI -> geminiModelValidationService.validate(model, credential);
                 case ANTHROPIC -> anthropicModelValidationService.validate(model, credential);
-                case XAI -> xAiModelValidationService.validate(model, credential);
+                case XAI -> xAiModelValidationService.validate(model, credential,
+                        request.llmBaseUrl() != null ? request.llmBaseUrl()
+                                : settings == null ? null : settings.llmBaseUrl);
                 case AZURE_OPENAI, CURSOR -> throw new BadRequestException(
                         "Model verification is unavailable for " + provider.value()
                                 + "; select a provider with verified tool-calling support.");
@@ -489,7 +503,7 @@ public class SystemSettingsResource {
                                 + "Refresh the model list and select a verified model.");
             }
         } catch (LlmModelDiscoveryException exception) {
-            if (exception.providerStatusCode() == 404) {
+            if (provider != LlmProvider.XAI && exception.providerStatusCode() == 404) {
                 throw new BadRequestException("The selected model is no longer available to this provider account. "
                         + "Refresh the model list and select a verified model.");
             }

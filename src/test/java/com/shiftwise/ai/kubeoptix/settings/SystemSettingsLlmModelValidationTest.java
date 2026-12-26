@@ -74,6 +74,30 @@ class SystemSettingsLlmModelValidationTest {
                 request(null, null, null, null), existing));
     }
 
+    @Test
+    void validatesXaiSelectionWithNewOrStoredBaseUrl() {
+        SystemSettingsResource resource = new SystemSettingsResource();
+        resource.xAiModelValidationService = new XAiModelValidationService() {
+            @Override
+            public boolean validate(String model, String credential, String baseUrl) {
+                assertEquals("grok-fast", model);
+                assertEquals("account-key", credential);
+                assertEquals("https://proxy.example/v1", baseUrl);
+                return true;
+            }
+        };
+        SystemSettings settings = new SystemSettings();
+        settings.llmProvider = LlmProvider.XAI;
+        settings.llmModel = "grok-fast";
+        settings.llmApiKey = "account-key";
+        settings.llmBaseUrl = "https://proxy.example/v1";
+        assertDoesNotThrow(() -> resource.validateLlmSelection(
+                request(LlmProvider.XAI, "grok-fast", "account-key"), settings));
+        SystemSettingsRequest update = new SystemSettingsRequest(null, null, null, "account-key",
+                "grok-fast", "https://proxy.example/v1", LlmProvider.XAI, null, null, null, null);
+        assertDoesNotThrow(() -> resource.validateLlmSelection(update, null));
+    }
+
     private static SystemSettingsRequest request(LlmProvider provider, String model, String credential) {
         return request(provider, model, credential, null);
     }
