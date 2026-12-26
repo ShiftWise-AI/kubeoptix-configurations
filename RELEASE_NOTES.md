@@ -15,8 +15,10 @@
 - General and public settings responses now expose credential metadata instead of raw API keys.
 - Legacy `llmApiKey` and `llmModel` settings remain readable during migration and are identified as legacy until an explicit provider is selected.
 - Credential updates support explicit set, rotate, and clear actions without letting unrelated PATCH operations overwrite credentials.
-- Model discovery now returns only account-listed models verified with function-calling requests; Gemini results also require text generation and sufficient input-token capacity.
+- OpenAI and Anthropic model discovery verifies account-listed models using function-calling requests.
 - Gemini discovery now uses its paginated model catalog and metadata filters instead of a validation request for every listed model; connection checks use a bounded minimal generation request.
+- xAI discovery now uses catalog metadata without per-model probes, retaining active text models while excluding retired and non-text models. Connection checks use a minimal Chat Completions request with bounded timeouts.
+- xAI base URLs are normalized, with a safe default for empty URLs or URLs belonging to OpenAI or Gemini.
 - System settings saves accept full form payloads that include read-only response fields and retain the configured LLM base URL when it is omitted.
 - Saving a changed LLM model/provider/credential now requires a successful compatibility probe. Azure OpenAI and Cursor manual model selection is disabled until those providers can be verified.
 - The installer now checks the BuildConfig output ImageStreamTag when detecting a new image and triggers a workload rollout when the built image changes.
@@ -24,3 +26,4 @@
 ### Security
 
 - Masked credential status replaces raw provider credentials in settings responses.
+- xAI provider errors include sanitized messages without exposing API credentials.
