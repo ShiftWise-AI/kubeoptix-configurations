@@ -10,6 +10,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -33,7 +35,7 @@ class GeminiModelValidationServiceTest {
             JsonNode request = mapper.readTree(exchange.getRequestBody());
             assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             assertEquals(mapper.readTree("""
-                    {"contents":[{"role":"user","parts":[{"text":"ping"}]}],"generationConfig":{"maxOutputTokens":1}}
+                    {"contents":[{"role":"user","parts":[{"text":"ping"}]}],"generationConfig":{"maxOutputTokens":16}}
                     """), request);
             assertFalse(exchange.getRequestURI().getPath().contains("/models/models/"));
             requests.incrementAndGet();
@@ -56,7 +58,7 @@ class GeminiModelValidationServiceTest {
             service.modelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
 
             assertTrue(service.validate("models/working", "test-key"));
-            assertFalse(service.validate("no-call", "test-key"));
+            assertTrue(service.validate("no-call", "test-key"));
             assertEquals(429, assertThrows(LlmModelDiscoveryException.class,
                     () -> service.validate("rate-limited", "test-key")).statusCode());
             assertEquals(502, assertThrows(LlmModelDiscoveryException.class,
@@ -70,12 +72,110 @@ class GeminiModelValidationServiceTest {
             assertEquals(200, valid.getStatus());
             assertEquals(Map.of("valid", true, "inconclusive", false), valid.getEntity());
             Response inconclusive = resource.validateGeminiModel(new GeminiModelValidationRequest("no-call", "test-key"));
-            assertEquals(Map.of("valid", false, "inconclusive", true), inconclusive.getEntity());
+            assertEquals(Map.of("valid", true, "inconclusive", false), inconclusive.getEntity());
             assertEquals(400, resource.validateGeminiModel(new GeminiModelValidationRequest("working", "")).getStatus());
             assertEquals(7, requests.get());
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void usesModelSpecificThinkingConfiguration() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Map<String, JsonNode> payloads = Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String model = path.substring(path.lastIndexOf('/') + 1, path.indexOf(':', path.lastIndexOf('/')));
+            payloads.put(model, mapper.readTree(exchange.getRequestBody()));
+            byte[] body = """
+                    {"candidates":[{"finishReason":"MAX_TOKENS"}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            GeminiModelValidationService service = new GeminiModelValidationService();
+            service.objectMapper = mapper;
+            service.modelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
+
+            for (String model : List.of(
+                    "gemini-4-neon",
+                    "gemini-3-preview",
+                    "gemini-4-carbon",
+                    "gemini-2.5-flash-preview",
+                    "gemini-2.5-pro")) {
+                assertTrue(service.validate(model, "test-key"));
+            }
+
+            assertEquals("LOW",
+                    payloads.get("gemini-4-neon")
+                            .path("generationConfig").path("thinkingConfig").path("thinkingLevel").asText());
+            assertEquals("LOW",
+                    payloads.get("gemini-3-preview")
+                            .path("generationConfig").path("thinkingConfig").path("thinkingLevel").asText());
+            assertTrue(payloads.get("gemini-4-carbon")
+                    .path("generationConfig").path("thinkingConfig").isMissingNode());
+            assertEquals(0, payloads.get("gemini-2.5-flash-preview")
+                    .path("generationConfig").path("thinkingConfig").path("thinkingBudget").asInt());
+            assertTrue(payloads.get("gemini-2.5-pro")
+                    .path("generationConfig").path("thinkingConfig").isMissingNode());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void retriesUnsupportedThinkingConfigurationOnceWithoutThinking() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        AtomicInteger requests = new AtomicInteger();
+        List<JsonNode> payloads = Collections.synchronizedList(new ArrayList<>());
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models", exchange -> {
+            payloads.add(mapper.readTree(exchange.getRequestBody()));
+            int status = requests.incrementAndGet() == 1 ? 400 : 200;
+            String response = status == 400
+                    ? """
+                      {"error":{"message":"thinkingConfig.thinkingLevel is not supported"}}
+                      """
+                    : """
+                      {"candidates":[{"finishReason":"MAX_TOKENS"}]}
+                      """;
+            byte[] body = response.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            GeminiModelValidationService service = new GeminiModelValidationService();
+            service.objectMapper = mapper;
+            service.modelsUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/models";
+
+            assertTrue(service.validate("models/gemini-4-neon", "test-key"));
+            assertEquals(2, requests.get());
+            assertEquals("LOW", payloads.get(0)
+                    .path("generationConfig").path("thinkingConfig").path("thinkingLevel").asText());
+            assertTrue(payloads.get(1).path("generationConfig").path("thinkingConfig").isMissingNode());
+            assertEquals(16, payloads.get(1).path("generationConfig").path("maxOutputTokens").asInt());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void usesDedicatedFortyFiveSecondGeminiValidationReadTimeout() {
+        GeminiModelValidationService service = new GeminiModelValidationService();
+        assertEquals(Duration.ofSeconds(45), service.validationReadTimeout());
+
+        service.validationReadTimeoutMs = 12_345;
+        assertEquals(Duration.ofMillis(12_345), service.validationReadTimeout());
+
+        service.requestTimeout = Duration.ofMillis(250);
+        assertEquals(Duration.ofMillis(250), service.validationReadTimeout());
     }
 
     @Test

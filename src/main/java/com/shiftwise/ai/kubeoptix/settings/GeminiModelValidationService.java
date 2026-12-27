@@ -18,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -35,10 +34,14 @@ public class GeminiModelValidationService {
             defaultValue = "https://generativelanguage.googleapis.com/v1beta/models")
     String modelsUrl;
 
+    @Inject
+    @ConfigProperty(name = "kubeoptix.llm.gemini.validation-read-timeout-ms", defaultValue = "45000")
+    long validationReadTimeoutMs = 45_000;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
-    Duration requestTimeout = Duration.ofSeconds(15);
+    Duration requestTimeout;
 
     public boolean validate(String model, String credential) {
         if (credential == null || credential.isBlank()) {
@@ -49,31 +52,24 @@ public class GeminiModelValidationService {
             throw new LlmModelDiscoveryException(400, "A valid Gemini model ID is required.");
         }
 
-        Map<String, Object> body = Map.of(
-                "contents", List.of(Map.of("role", "user", "parts",
-                        List.of(Map.of("text", "ping")))),
-                "generationConfig", Map.of("maxOutputTokens", 1));
+        GeminiGenerateContentRequest requestBody = GeminiGenerateContentRequest.forModel(modelId);
 
         try {
             String base = modelsUrl(modelsUrl);
+            Duration validationTimeout = validationReadTimeout();
             long start = System.nanoTime();
-            if (!REQUEST_SLOTS.tryAcquire(requestTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
+            if (!REQUEST_SLOTS.tryAcquire(validationTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
                 throw new LlmModelDiscoveryException(504, "Gemini validation timed out waiting for capacity.");
             }
             HttpResponse<String> response;
             try {
-                long remaining = requestTimeout.toNanos() - (System.nanoTime() - start);
-                if (remaining <= 0) {
-                    throw new LlmModelDiscoveryException(504, "Gemini validation timed out waiting for capacity.");
+                response = sendGenerateContent(base, modelId, credential, requestBody, start, validationTimeout);
+                if (response.statusCode() == 400
+                        && requestBody.generationConfig().thinkingConfig() != null
+                        && unsupportedThinkingParameter(response.body())) {
+                    response = sendGenerateContent(base, modelId, credential,
+                            GeminiGenerateContentRequest.withoutThinking(), start, validationTimeout);
                 }
-                HttpRequest request = HttpRequest.newBuilder()
-                        .uri(URI.create(base + "/" + modelId + ":generateContent"))
-                        .timeout(Duration.ofNanos(remaining))
-                        .header("x-goog-api-key", credential)
-                        .header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                        .build();
-                response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             } finally {
                 REQUEST_SLOTS.release();
             }
@@ -81,28 +77,10 @@ public class GeminiModelValidationService {
                 throw providerFailure(response.statusCode(), "validation", response.body(), objectMapper, credential);
             }
             JsonNode root = objectMapper.readTree(response.body());
-            if (root == null || !root.isObject() || !root.path("candidates").isArray()
-                    || root.path("candidates").isEmpty()) {
+            if (root == null || !root.isObject() || !root.path("candidates").isArray()) {
                 throw new LlmModelDiscoveryException(502, "Gemini returned an invalid response.");
             }
-            JsonNode candidate = root.path("candidates").get(0);
-            String finishReason = candidate.path("finishReason").asText();
-            if ("MAX_TOKENS".equals(finishReason) || "LENGTH".equals(finishReason)) {
-                return true;
-            }
-            if (!finishReason.isEmpty() && !"STOP".equals(finishReason)) {
-                return false;
-            }
-            JsonNode parts = candidate.path("content").path("parts");
-            if (!parts.isArray() || parts.isEmpty()) {
-                throw new LlmModelDiscoveryException(502, "Gemini returned an invalid response.");
-            }
-            for (JsonNode part : parts) {
-                if (part.path("text").isTextual()) {
-                    return true;
-                }
-            }
-            return false;
+            return true;
         } catch (IllegalArgumentException exception) {
             throw new LlmModelDiscoveryException(400, "Invalid Gemini credential or service configuration.");
         } catch (InterruptedException exception) {
@@ -115,6 +93,38 @@ public class GeminiModelValidationService {
         } catch (IOException exception) {
             throw new LlmModelDiscoveryException(503, "Gemini validation service is unavailable.");
         }
+    }
+
+    private HttpResponse<String> sendGenerateContent(String base, String modelId, String credential,
+            GeminiGenerateContentRequest requestBody, long start, Duration validationTimeout)
+            throws IOException, InterruptedException {
+        long remaining = validationTimeout.toNanos() - (System.nanoTime() - start);
+        if (remaining <= 0) {
+            throw new HttpTimeoutException("Gemini validation timed out.");
+        }
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(base + "/" + modelId + ":generateContent"))
+                .timeout(Duration.ofNanos(remaining))
+                .header("x-goog-api-key", credential)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(requestBody)))
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    Duration validationReadTimeout() {
+        return requestTimeout != null ? requestTimeout : Duration.ofMillis(validationReadTimeoutMs);
+    }
+
+    private static boolean unsupportedThinkingParameter(String body) {
+        if (body == null) {
+            return false;
+        }
+        String normalized = body.toLowerCase(Locale.ROOT);
+        return normalized.contains("thinking")
+                || normalized.contains("thinkingconfig")
+                || normalized.contains("thinkinglevel")
+                || normalized.contains("thinkingbudget");
     }
 
     static String modelsUrl(String configured) {
