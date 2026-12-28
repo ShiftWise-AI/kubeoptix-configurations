@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added document identities, mutable drafts, immutable published versions, metadata snapshots, and checksummed component manifests.
+- Added transactional, idempotent document publication and full-version restoration, plus legacy document migration endpoints.
 - Added provider-aware system settings for OpenAI, Google Gemini, Anthropic, and xAI/Grok.
 - Added explicit Cursor provider settings with manual model configuration and backward-compatible legacy Cursor fields.
 - Added Azure OpenAI configuration, provider model discovery, and connection validation for OpenAI, Gemini, Anthropic, and xAI.

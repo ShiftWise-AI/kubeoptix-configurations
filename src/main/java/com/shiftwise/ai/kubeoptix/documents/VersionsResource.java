@@ -65,20 +65,18 @@ public class VersionsResource {
     @Path("/{id}")
     @Transactional
     public VersionResponse update(UUID id, VersionRequest request) {
-        validate(request);
-        Version version = requiredVersion(id);
-        version.description = request.description();
-        version.markdownContent = request.markdownContent();
-        version.document = requiredDocument(request.documentName());
-        return VersionResponse.from(version);
+        requiredVersion(id);
+        throw new DocumentApiException(
+                405, "VERSION_IMMUTABLE", "Published versions cannot be updated; publish a new version instead");
     }
 
     @DELETE
     @Path("/{id}")
     @Transactional
     public Response delete(UUID id) {
-        requiredVersion(id).delete();
-        return Response.noContent().build();
+        requiredVersion(id);
+        throw new DocumentApiException(
+                405, "VERSION_IMMUTABLE", "Published versions cannot be deleted; archive the document instead");
     }
 
     private static Version requiredVersion(UUID id) {
@@ -97,7 +95,7 @@ public class VersionsResource {
     }
 
     private static Document requiredDocument(String documentName) {
-        Document document = Document.findById(documentName);
+        Document document = Document.find("documentName = ?1 and deletedAt is null", documentName).firstResult();
         if (document == null) {
             throw new NotFoundException("Document not found: " + documentName);
         }
