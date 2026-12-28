@@ -22,6 +22,61 @@ import jakarta.ws.rs.core.MediaType;
 class DocumentVersioningEndpointsTest {
 
     @Test
+    void acceptsDashboardDraftPayloadAndReturnsItInDocumentResponses() {
+        String authorId = createPerson("/authors", "Draft Author");
+        String customerId = createPerson("/costumers-list", "Draft Customer");
+        String alias = "dashboard-draft-" + UUID.randomUUID();
+
+        String documentId = given()
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("""
+                        {
+                          "alias": "%s",
+                          "draft": {
+                            "metadata": {
+                              "title": "Dashboard report",
+                              "description": "Dashboard draft",
+                              "projectManager": "Manager",
+                              "costumer": "Customer",
+                              "authorIds": ["%s"],
+                              "costumersListIds": ["%s"]
+                            },
+                            "components": [
+                              {
+                                "kind": "report",
+                                "logicalPath": "report.md",
+                                "ordinal": 0,
+                                "content": "# Report",
+                                "mimeType": "text/markdown"
+                              },
+                              {
+                                "kind": "appendix",
+                                "logicalPath": "appendix.md",
+                                "ordinal": 0
+                              }
+                            ]
+                          }
+                        }
+                        """.formatted(alias, authorId, customerId))
+                .when().post("/documents")
+                .then().statusCode(201)
+                .body("alias", equalTo(alias))
+                .body("draft.draft.metadata.title", equalTo("Dashboard report"))
+                .body("draft.components", hasSize(2))
+                .extract().path("id");
+
+        given()
+                .when().get("/documents")
+                .then().statusCode(200)
+                .body("find { it.alias == '%s' }.draft.components".formatted(alias), hasSize(2));
+
+        given()
+                .when().get("/documents/{id}", documentId)
+                .then().statusCode(200)
+                .body("draft.draft.description", equalTo("Dashboard draft"));
+    }
+
+    @Test
     void publishesRestoresAndExportsImmutableVersions() {
         String name = "versioned-" + UUID.randomUUID();
         String documentId = given()

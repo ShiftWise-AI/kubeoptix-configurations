@@ -2,6 +2,7 @@ package com.shiftwise.ai.kubeoptix.documents;
 
 import java.util.UUID;
 
+import com.shiftwise.ai.kubeoptix.documents.DocumentVersionContracts.DraftRequest;
 import com.shiftwise.ai.kubeoptix.documents.DocumentVersionContracts.DocumentMetadata;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -17,7 +18,9 @@ public record DocumentRequest(
         String name,
         String description,
         String locale,
-        DocumentMetadata metadata) {
+        DocumentMetadata metadata,
+        String alias,
+        DraftRequest draft) {
 
     public DocumentRequest(
             String documentName,
@@ -27,6 +30,6 @@ public record DocumentRequest(
             UUID authorId,
             UUID costumersListId) {
         this(documentName, title, projectManager, costumer, authorId, costumersListId,
-                null, null, null, null);
+                null, null, null, null, null, null);
     }
 }

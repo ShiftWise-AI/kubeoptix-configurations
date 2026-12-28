@@ -67,8 +67,10 @@ public class DocumentVersionService {
                 || canonicalName(request).matches(".*[\\x00-\\x1F\\x7F\"].*")) {
             throw invalid("INVALID_MANIFEST", "name contains unsupported characters");
         }
-        DocumentMetadata metadata = canonicalMetadata(request);
-        validateMetadata(metadata);
+        DraftRequest draft = request.draft() == null ? null : validateDraft(request.draft());
+        DocumentMetadata metadata = validateMetadata(draft == null
+                ? canonicalMetadata(request)
+                : draft.metadata());
         if (DocumentRecord.find("name", canonicalName(request)).firstResult() != null) {
             throw conflict("DOCUMENT_CONFLICT", "Document name already exists: " + canonicalName(request));
         }
@@ -80,6 +82,10 @@ public class DocumentVersionService {
         document.projectManager = metadata.projectManager();
         document.locale = metadata.locale();
         document.persistAndFlush();
+        if (draft != null) {
+            persistDraft(document, draft, actor);
+            entityManager.flush();
+        }
         return documentResponse(document);
     }
 
@@ -112,16 +118,12 @@ public class DocumentVersionService {
         }
 
         DraftRequest normalized = validateDraft(request);
-        String payload = json(normalized);
         if (existing == null) {
-            existing = new DocumentDraft();
-            existing.document = document;
-        }
-        existing.payload = payload;
-        existing.expectedCurrentVersionId = request.expectedCurrentVersionId();
-        existing.updatedBy = actor(actor);
-        if (existing.id == null) {
-            existing.persist();
+            existing = persistDraft(document, normalized, actor);
+        } else {
+            existing.payload = json(normalized);
+            existing.expectedCurrentVersionId = normalized.expectedCurrentVersionId();
+            existing.updatedBy = actor(actor);
         }
         entityManager.flush();
         return draftResponse(existing);
@@ -177,13 +179,13 @@ public class DocumentVersionService {
         if (isBlank(effectiveRequest.description())) {
             throw invalid("INVALID_MANIFEST", "description is required");
         }
-        validateMetadata(effectiveRequest.metadata());
+        DocumentMetadata metadata = validateMetadata(effectiveRequest.metadata());
         List<ComponentData> components = validateComponents(effectiveRequest.components(), true);
 
         DocumentVersion version = persistVersion(
                 document,
                 effectiveRequest.description(),
-                effectiveRequest.metadata(),
+                metadata,
                 components,
                 document.currentVersionId,
                 null,
@@ -191,7 +193,7 @@ public class DocumentVersionService {
                 actor);
         persistOperation(document, idempotencyKey, "publish", payloadHash, version.id);
         document.currentVersionId = version.id;
-        updateDocumentSnapshot(document, effectiveRequest.metadata());
+        updateDocumentSnapshot(document, metadata);
         if (draft != null) {
             draft.delete();
         }
@@ -495,22 +497,91 @@ public class DocumentVersionService {
     }
 
     private DraftRequest validateDraft(DraftRequest request) {
-        if (request == null || isBlank(request.description())) {
-            throw invalid("INVALID_MANIFEST", "description is required");
+        if (request == null) {
+            throw invalid("INVALID_MANIFEST", "draft is required");
         }
-        validateMetadata(request.metadata());
-        validateComponents(request.components(), false);
-        return request;
+        DocumentMetadata metadata = validateMetadata(request.metadata());
+        String description = isBlank(request.description()) ? metadata.description() : request.description();
+        List<VersionComponentRequest> components = validateDraftComponents(request.components());
+        return new DraftRequest(description, metadata, components, request.expectedCurrentVersionId());
     }
 
-    private void validateMetadata(DocumentMetadata metadata) {
-        if (metadata == null || isBlank(metadata.title()) || isBlank(metadata.description())
-                || isBlank(metadata.projectManager()) || metadata.customer() == null
-                || isBlank(metadata.customer().displayName()) || metadata.authors() == null
-                || metadata.authors().isEmpty()) {
+    private DocumentMetadata validateMetadata(DocumentMetadata metadata) {
+        if (metadata == null) {
             throw invalid("INVALID_MANIFEST",
                     "title, description, projectManager, customer and at least one author are required");
         }
+        CustomerSnapshot customer = metadata.customer();
+        if (customer == null) {
+            customer = new CustomerSnapshot(metadata.costumer(),
+                    metadata.costumersListIds() == null ? List.of() : metadata.costumersListIds());
+        }
+        List<DocumentVersionContracts.AuthorSnapshot> authors = metadata.authors();
+        if (authors == null || authors.isEmpty()) {
+            authors = (metadata.authorIds() == null ? List.<UUID>of() : metadata.authorIds()).stream()
+                    .map(id -> (Author) Author.findById(id))
+                    .filter(Objects::nonNull)
+                    .map(author -> new DocumentVersionContracts.AuthorSnapshot(
+                            author.id, author.name, author.position, author.email))
+                    .toList();
+        }
+        DocumentMetadata normalized = new DocumentMetadata(
+                metadata.title(),
+                metadata.description(),
+                metadata.projectManager(),
+                customer,
+                authors,
+                metadata.locale(),
+                metadata.status(),
+                metadata.provenance(),
+                metadata.metadataHistoricallyReliable());
+        if (isBlank(normalized.title()) || isBlank(normalized.description())
+                || isBlank(normalized.projectManager()) || isBlank(customer.displayName())
+                || authors.isEmpty()) {
+            throw invalid("INVALID_MANIFEST",
+                    "title, description, projectManager, customer and at least one author are required");
+        }
+        return normalized;
+    }
+
+    private List<VersionComponentRequest> validateDraftComponents(
+            List<VersionComponentRequest> requests) {
+        if (requests == null) {
+            return List.of();
+        }
+        Set<String> paths = new java.util.HashSet<>();
+        List<VersionComponentRequest> result = new ArrayList<>();
+        for (VersionComponentRequest request : requests) {
+            if (request == null || isBlank(request.type())
+                    || !COMPONENT_TYPES.contains(request.type().toLowerCase(Locale.ROOT))) {
+                throw invalid("INVALID_MANIFEST", "component type must be report, appendix or asset");
+            }
+            String path = validatePath(request.path());
+            if (!paths.add(path)) {
+                throw invalid("INVALID_MANIFEST", "Duplicate component path: " + path);
+            }
+            if (!isBlank(request.mediaType()) && !request.mediaType().matches(
+                    "[A-Za-z0-9!#$&^_.+\\-]+/[A-Za-z0-9!#$&^_.+\\-]+")) {
+                throw invalid("INVALID_MANIFEST", "Invalid media type for " + path);
+            }
+            if (request.ordinal() != null && request.ordinal() < 0) {
+                throw invalid("INVALID_MANIFEST", "Component ordinal cannot be negative");
+            }
+            if (request.content() != null && request.contentBase64() != null) {
+                throw invalid("INVALID_MANIFEST", "Component cannot contain both content and contentBase64");
+            }
+            result.add(new VersionComponentRequest(
+                    request.type().toLowerCase(Locale.ROOT),
+                    path,
+                    request.ordinal(),
+                    request.mediaType(),
+                    request.content(),
+                    request.contentBase64(),
+                    request.sha256(),
+                    request.uploadId(),
+                    request.metadata()));
+        }
+        return result;
     }
 
     private String validatePath(String value) {
@@ -643,26 +714,31 @@ public class DocumentVersionService {
         return new VersionedDocumentResponse(
                 document.id,
                 document.name,
+                document.name,
                 document.title,
                 document.description,
                 document.projectManager,
                 document.locale,
                 document.currentVersionId,
                 draft == null ? null : draft.id,
+                draft == null ? null : draftResponse(draft),
                 document.createdAt,
                 document.updatedAt,
                 document.deletedAt);
     }
 
     private DraftResponse draftResponse(DocumentDraft draft) {
+        DraftRequest request = fromJson(draft.payload, DraftRequest.class);
         return new DraftResponse(
                 draft.id,
                 draft.document.id,
                 draft.expectedCurrentVersionId,
-                fromJson(draft.payload, DraftRequest.class),
+                request,
                 draft.updatedBy,
                 draft.updatedAt,
-                draftEtag(draft));
+                draftEtag(draft),
+                draft.expectedCurrentVersionId,
+                request.components());
     }
 
     private DocumentVersionResponse versionResponse(DocumentVersion version) {
@@ -814,7 +890,20 @@ public class DocumentVersionService {
     }
 
     private String canonicalName(DocumentRequest request) {
+        if (!isBlank(request.alias())) {
+            return request.alias();
+        }
         return !isBlank(request.name()) ? request.name() : request.documentName();
+    }
+
+    private DocumentDraft persistDraft(DocumentRecord document, DraftRequest draft, String actor) {
+        DocumentDraft entity = new DocumentDraft();
+        entity.document = document;
+        entity.payload = json(draft);
+        entity.expectedCurrentVersionId = draft.expectedCurrentVersionId();
+        entity.updatedBy = actor(actor);
+        entity.persist();
+        return entity;
     }
 
     private String draftEtag(DocumentDraft draft) {

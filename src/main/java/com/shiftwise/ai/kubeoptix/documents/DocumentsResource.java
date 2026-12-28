@@ -1,6 +1,7 @@
 package com.shiftwise.ai.kubeoptix.documents;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -33,8 +34,12 @@ public class DocumentsResource {
 
     @GET
     @Transactional
-    public List<DocumentResponse> list() {
-        return Document.<Document>find("deletedAt is null").list().stream().map(DocumentResponse::from).toList();
+    public List<Object> list() {
+        List<Object> documents = new ArrayList<>(versionService.listDocuments());
+        Document.<Document>find("deletedAt is null").list().stream()
+                .map(DocumentResponse::from)
+                .forEach(documents::add);
+        return documents;
     }
 
     @GET
@@ -155,8 +160,9 @@ public class DocumentsResource {
     }
 
     private static boolean isVersionedRequest(DocumentRequest request) {
-        return request != null && (!isBlank(request.name()) || !isBlank(request.description())
-                || !isBlank(request.locale()) || request.metadata() != null);
+        return request != null && (!isBlank(request.name()) || !isBlank(request.alias())
+                || !isBlank(request.description())
+                || !isBlank(request.locale()) || request.metadata() != null || request.draft() != null);
     }
 
     private static boolean isUuid(String value) {

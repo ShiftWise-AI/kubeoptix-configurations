@@ -4,6 +4,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 public final class DocumentVersionContracts {
@@ -29,18 +31,35 @@ public final class DocumentVersionContracts {
             String locale,
             String status,
             String provenance,
-            Boolean metadataHistoricallyReliable) {
+            Boolean metadataHistoricallyReliable,
+            String costumer,
+            List<UUID> authorIds,
+            List<UUID> costumersListIds) {
+
+        public DocumentMetadata(
+                String title,
+                String description,
+                String projectManager,
+                CustomerSnapshot customer,
+                List<AuthorSnapshot> authors,
+                String locale,
+                String status,
+                String provenance,
+                Boolean metadataHistoricallyReliable) {
+            this(title, description, projectManager, customer, authors, locale, status, provenance,
+                    metadataHistoricallyReliable, null, null, null);
+        }
     }
 
     @RegisterForReflection
     public record VersionComponentRequest(
-            String type,
-            String path,
+            @JsonAlias("kind") String type,
+            @JsonAlias("logicalPath") String path,
             Integer ordinal,
-            String mediaType,
+            @JsonAlias("mimeType") String mediaType,
             String content,
             String contentBase64,
-            String sha256,
+            @JsonAlias("checksum") String sha256,
             String uploadId,
             String metadata) {
     }
@@ -75,6 +94,7 @@ public final class DocumentVersionContracts {
     @RegisterForReflection
     public record VersionedDocumentResponse(
             UUID id,
+            String alias,
             String name,
             String title,
             String description,
@@ -82,6 +102,7 @@ public final class DocumentVersionContracts {
             String locale,
             UUID currentVersionId,
             UUID draftId,
+            DraftResponse draft,
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
             LocalDateTime deletedAt) {
@@ -95,7 +116,9 @@ public final class DocumentVersionContracts {
             DraftRequest draft,
             String updatedBy,
             LocalDateTime updatedAt,
-            String etag) {
+            String etag,
+            UUID baseVersionId,
+            List<VersionComponentRequest> components) {
     }
 
     @RegisterForReflection
