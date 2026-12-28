@@ -74,6 +74,17 @@ class DocumentVersioningEndpointsTest {
                 .when().get("/documents/{id}", documentId)
                 .then().statusCode(200)
                 .body("draft.draft.description", equalTo("Dashboard draft"));
+
+        given()
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", "publish-" + UUID.randomUUID())
+                .body("""
+                        {"expectedCurrentVersionId": null}
+                        """)
+                .when().post("/documents/{id}/versions", documentId)
+                .then().statusCode(201)
+                .body("components", hasSize(1))
+                .body("components[0].type", equalTo("report"));
     }
 
     @Test

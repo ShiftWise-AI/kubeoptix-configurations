@@ -447,6 +447,9 @@ public class DocumentVersionService {
                 throw invalid("INVALID_MANIFEST", "component type must be report, appendix or asset");
             }
             String type = request.type().toLowerCase(Locale.ROOT);
+            if (!hasComponentContent(request) && !"report".equals(type)) {
+                continue;
+            }
             String path = validatePath(request.path());
             if (!paths.add(path)) {
                 throw invalid("INVALID_MANIFEST", "Duplicate component path: " + path);
@@ -582,6 +585,10 @@ public class DocumentVersionService {
                     request.metadata()));
         }
         return result;
+    }
+
+    private boolean hasComponentContent(VersionComponentRequest request) {
+        return request.content() != null || request.contentBase64() != null || !isBlank(request.uploadId());
     }
 
     private String validatePath(String value) {
