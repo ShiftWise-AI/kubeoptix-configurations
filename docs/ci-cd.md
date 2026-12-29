@@ -1,11 +1,11 @@
 # CI/CD: kubeoptix-configurations
 
-O workflow [.github/workflows/ci-release.yml](../.github/workflows/ci-release.yml) valida PRs, testa Java 25 com PostgreSQL efêmero, escaneia fontes e imagem, publica no Quay e contribui para um PR compartilhado de pins no Operator. Não implanta diretamente no OpenShift.
+O workflow [.github/workflows/ci-release.yml](../.github/workflows/ci-release.yml) valida PRs, testa Java 25 com armazenamento temporário, escaneia fontes e imagem, publica no Quay e contribui para um PR compartilhado de pins no Operator. Não implanta diretamente no OpenShift.
 
 ## Fluxo
 
 1. Abra um PR local `feature/*` ou `fix/*` para `develop`; promova `develop` para `main` por outro PR. `fix/*` também pode ir direto a `main`.
-2. PRs exigem `check-flow` e `ci-required`, com branch atualizada. O CI executa actionlint, testes da automação, Maven com PostgreSQL, Trivy e build/scan da imagem de validação com execução não-root.
+2. PRs exigem `check-flow` e `ci-required`, com branch atualizada. O CI executa actionlint, testes da automação, Maven, Trivy e build/scan da imagem de validação com execução não-root.
 3. O merge em `main` repete a validação de fonte e testes, mas pula o build redundante da imagem de validação. A release, serializada, reserva uma tag SemVer e um commit filho contendo apenas a versão Maven/OpenAPI; testa, constrói ou reutiliza e escaneia a imagem efetiva antes de publicar.
 4. O ambiente `quay-release` fica restrito a `main`, sem aprovação humana adicional. A publicação confirma o digest remoto e mantém tags de versão e `sha-<merge>`.
 5. Somente a fonte que ainda é a ponta de `main`, com a maior versão reservada, atualiza `latest` e chama `hack/update-components.py` do checkout do Operator.

@@ -1,10 +1,11 @@
 package com.shiftwise.ai.kubeoptix.settings;
 
 import com.sun.net.httpserver.HttpServer;
-import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -22,6 +23,12 @@ import static org.hamcrest.Matchers.not;
 @QuarkusTest
 @QuarkusTestResource(SystemSettingsOpenApiTest.ModelsProvider.class)
 class SystemSettingsOpenApiTest {
+
+    @Inject
+    SystemSettingsStore settingsStore;
+
+    @ConfigProperty(name = "kubeoptix.storage.configuration-dir")
+    String configurationDirectory;
 
     public static class ModelsProvider implements QuarkusTestResourceLifecycleManager {
         private HttpServer server;
@@ -192,7 +199,9 @@ class SystemSettingsOpenApiTest {
         settings.llmProvider = LlmProvider.XAI;
         settings.llmBaseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/";
         try {
-            QuarkusTransaction.requiringNew().run(settings::persist);
+            settings.id = java.util.UUID.randomUUID();
+            settings.createdAt = java.time.LocalDateTime.now();
+            settingsStore.update(existing -> new SystemSettingsStore.Update<>(settings, null));
             given().contentType("application/json")
                     .body("{\"provider\":\"xai\",\"credential\":\"supplied-key\"}")
                     .post("/system-settings/llm/models")
@@ -203,9 +212,7 @@ class SystemSettingsOpenApiTest {
                     .then().statusCode(200).body("valid", equalTo(true));
             org.junit.jupiter.api.Assertions.assertEquals(2, requests.get());
         } finally {
-            if (settings.id != null) {
-                QuarkusTransaction.requiringNew().run(() -> SystemSettings.deleteById(settings.id));
-            }
+            java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(configurationDirectory, "settings.xml"));
             server.stop(0);
         }
     }

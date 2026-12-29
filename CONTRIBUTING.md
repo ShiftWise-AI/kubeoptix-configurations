@@ -11,7 +11,7 @@ Este repositório é um componente da plataforma KubeOptix.
 ## CI e releases
 
 - Abra PRs locais `feature/*` ou `fix/*` para `develop`; para `main`, use `develop` ou `fix/*`.
-- O check `check-flow` valida o repositório de origem e a rota do PR. O check `ci-required` exige Java 25/Maven, testes com PostgreSQL efêmero, actionlint e Trivy. PRs também constroem e escaneiam a imagem de validação com execução não-root. Em `main`, esse build redundante é pulado; as verificações da imagem efetiva de release continuam obrigatórias.
+- O check `check-flow` valida o repositório de origem e a rota do PR. O check `ci-required` exige Java 25/Maven, testes, actionlint e Trivy. PRs também constroem e escaneiam a imagem de validação com execução não-root. Em `main`, esse build redundante é pulado; as verificações da imagem efetiva de release continuam obrigatórias.
 - Um merge válido em `main` inicia a release protegida no ambiente `quay-release`. O pipeline reserva uma versão SemVer de patch em um commit/tag separado, testa exatamente essa fonte e publica no Quay as referências de versão e `sha-<commit>`.
 - `latest` e a atualização de `ConfigurationsImage` no Operator só avançam para a release mais recente cuja fonte ainda é a ponta de `main`. Os serviços compartilham o PR `feature/components` → `develop` do Operator, preservando pins e repetindo escritas concorrentes sem force-push. Após o merge em `develop`, promova as alterações do Operator para `main` por um PR manual separado. O pipeline não aprova nem mescla PRs e não implanta no OpenShift.
 - Para recuperar uma execução, use `workflow_dispatch` em `main` com o SHA completo do merge original. Não apague nem mova tags de release.

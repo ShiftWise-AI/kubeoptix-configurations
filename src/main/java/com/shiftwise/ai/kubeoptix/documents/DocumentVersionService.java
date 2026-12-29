@@ -42,9 +42,6 @@ import com.shiftwise.ai.kubeoptix.documents.DocumentVersionContracts.VersionedDo
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
-import jakarta.transaction.Transactional;
 
 @ApplicationScoped
 public class DocumentVersionService {
@@ -53,12 +50,14 @@ public class DocumentVersionService {
     private static final int CHECKSUM_LENGTH = 64;
 
     @Inject
-    EntityManager entityManager;
+    DocumentStore store;
 
     @Inject
     ObjectMapper objectMapper;
 
-    @Transactional
+    @Inject
+    PackageContentStore packageContentStore;
+
     public VersionedDocumentResponse create(DocumentRequest request, String actor) {
         if (request == null || isBlank(canonicalName(request))) {
             throw invalid("INVALID_MANIFEST", "name is required");
@@ -71,7 +70,7 @@ public class DocumentVersionService {
         DocumentMetadata metadata = validateMetadata(draft == null
                 ? canonicalMetadata(request)
                 : draft.metadata());
-        if (DocumentRecord.find("name", canonicalName(request)).firstResult() != null) {
+        if (store.state().records.values().stream().anyMatch(document -> document.name.equals(canonicalName(request)))) {
             throw conflict("DOCUMENT_CONFLICT", "Document name already exists: " + canonicalName(request));
         }
 
@@ -81,35 +80,30 @@ public class DocumentVersionService {
         document.description = metadata.description();
         document.projectManager = metadata.projectManager();
         document.locale = metadata.locale();
-        document.persistAndFlush();
+        store.add(document);
         if (draft != null) {
             persistDraft(document, draft, actor);
-            entityManager.flush();
         }
         return documentResponse(document);
     }
 
-    @Transactional
     public List<VersionedDocumentResponse> listDocuments() {
-        return DocumentRecord.<DocumentRecord>find("deletedAt is null").list().stream()
+        return store.state().records.values().stream().filter(document -> document.deletedAt == null)
                 .map(this::documentResponse)
                 .toList();
     }
 
-    @Transactional
     public VersionedDocumentResponse getDocument(UUID documentId) {
         return documentResponse(requiredDocument(documentId));
     }
 
-    @Transactional
     public VersionedDocumentResponse getDocumentByName(String name) {
         return documentResponse(requiredDocumentByName(name));
     }
 
-    @Transactional
     public DraftResponse putDraft(UUID documentId, DraftRequest request, String ifMatch, String actor) {
         DocumentRecord document = lockDocument(documentId);
-        DocumentDraft existing = DocumentDraft.find("document", document).firstResult();
+        DocumentDraft existing = draft(document);
         if (existing != null && ifMatch != null && !normalizeEtag(ifMatch).equals(draftEtag(existing))) {
             throw new DocumentApiException(412, "DRAFT_CHANGED", "Draft was modified after it was read");
         }
@@ -124,34 +118,31 @@ public class DocumentVersionService {
             existing.payload = json(normalized);
             existing.expectedCurrentVersionId = normalized.expectedCurrentVersionId();
             existing.updatedBy = actor(actor);
+            existing.updatedAt = LocalDateTime.now();
         }
-        entityManager.flush();
         return draftResponse(existing);
     }
 
-    @Transactional
     public DraftResponse getDraft(UUID documentId) {
         DocumentRecord document = requiredDocument(documentId);
-        DocumentDraft draft = DocumentDraft.find("document", document).firstResult();
+        DocumentDraft draft = draft(document);
         if (draft == null) {
             throw notFound("DRAFT_NOT_FOUND", "Draft not found for document " + documentId);
         }
         return draftResponse(draft);
     }
 
-    @Transactional
     public void discardDraft(UUID documentId, String ifMatch) {
-        DocumentDraft draft = DocumentDraft.find("document", lockDocument(documentId)).firstResult();
+        DocumentDraft draft = draft(lockDocument(documentId));
         if (draft == null) {
             throw notFound("DRAFT_NOT_FOUND", "Draft not found for document " + documentId);
         }
         if (ifMatch != null && !normalizeEtag(ifMatch).equals(draftEtag(draft))) {
             throw new DocumentApiException(412, "DRAFT_CHANGED", "Draft was modified after it was read");
         }
-        draft.delete();
+        store.state().drafts.remove(draft.id);
     }
 
-    @Transactional
     public DocumentVersionResponse publish(
             UUID documentId, PublishVersionRequest request, String idempotencyKey, String actor) {
         requireIdempotencyKey(idempotencyKey);
@@ -167,7 +158,7 @@ public class DocumentVersionService {
         ensureExpectedVersion(document, request.expectedCurrentVersionId());
 
         PublishVersionRequest effectiveRequest = request;
-        DocumentDraft draft = DocumentDraft.find("document", document).firstResult();
+        DocumentDraft draft = draft(document);
         if ((request.metadata() == null || request.components() == null) && draft != null) {
             DraftRequest draftRequest = fromJson(draft.payload, DraftRequest.class);
             effectiveRequest = new PublishVersionRequest(
@@ -195,13 +186,11 @@ public class DocumentVersionService {
         document.currentVersionId = version.id;
         updateDocumentSnapshot(document, metadata);
         if (draft != null) {
-            draft.delete();
+            store.state().drafts.remove(draft.id);
         }
-        entityManager.flush();
         return versionResponse(version);
     }
 
-    @Transactional
     public DocumentVersionResponse restore(
             UUID documentId,
             UUID sourceVersionId,
@@ -225,7 +214,7 @@ public class DocumentVersionService {
             throw new DocumentApiException(422, "INCOMPLETE_VERSION",
                     "Version " + sourceVersionId + " cannot be restored");
         }
-        DocumentDraft draft = DocumentDraft.find("document", document).firstResult();
+        DocumentDraft draft = draft(document);
         if (draft != null && !Boolean.TRUE.equals(request.replaceDraft())) {
             throw new DocumentApiException(412, "DRAFT_CHANGED",
                     "A pending draft requires explicit replacement before restore");
@@ -255,26 +244,23 @@ public class DocumentVersionService {
         document.currentVersionId = version.id;
         updateDocumentSnapshot(document, metadata);
         if (draft != null && Boolean.TRUE.equals(request.replaceDraft())) {
-            draft.delete();
+            store.state().drafts.remove(draft.id);
         }
-        entityManager.flush();
         return versionResponse(version);
     }
 
-    @Transactional
     public List<DocumentVersionResponse> listVersions(UUID documentId) {
         DocumentRecord document = requiredDocument(documentId);
-        return DocumentVersion.<DocumentVersion>find("document = ?1 order by sequence desc", document).list().stream()
+        return store.state().documentVersions.values().stream().filter(version -> version.document == document)
+                .sorted(Comparator.comparingLong((DocumentVersion version) -> version.sequence).reversed())
                 .map(this::versionResponse)
                 .toList();
     }
 
-    @Transactional
     public DocumentVersionResponse getVersion(UUID documentId, UUID versionId) {
         return versionResponse(requiredVersion(requiredStoredDocument(documentId), versionId));
     }
 
-    @Transactional
     public ManifestResponse getManifest(UUID documentId, UUID versionId) {
         DocumentVersion version = requiredVersion(requiredStoredDocument(documentId), versionId);
         verifyManifest(version);
@@ -290,7 +276,6 @@ public class DocumentVersionService {
                 componentResponses(version));
     }
 
-    @Transactional
     public VersionComparisonResponse compare(UUID documentId, UUID versionId, CompareRequest request) {
         DocumentRecord document = requiredStoredDocument(documentId);
         DocumentVersion left = requiredVersion(document, versionId);
@@ -321,7 +306,6 @@ public class DocumentVersionService {
                 differences);
     }
 
-    @Transactional
     public ArchivePayload archive(UUID documentId, UUID versionId) {
         DocumentVersion version = requiredVersion(requiredStoredDocument(documentId), versionId);
         verifyManifest(version);
@@ -352,7 +336,6 @@ public class DocumentVersionService {
         }
     }
 
-    @Transactional
     public ArchivePayload pdf(UUID documentId, UUID versionId) {
         DocumentVersion version = requiredVersion(requiredStoredDocument(documentId), versionId);
         verifyManifest(version);
@@ -382,10 +365,10 @@ public class DocumentVersionService {
                 downloadName(version, "pdf"));
     }
 
-    @Transactional
     public void archiveDocument(UUID documentId) {
         DocumentRecord document = lockDocument(documentId);
         document.deletedAt = LocalDateTime.now();
+        document.updatedAt = document.deletedAt;
     }
 
     private DocumentVersion persistVersion(
@@ -411,7 +394,7 @@ public class DocumentVersionService {
         version.completenessStatus = "complete";
         version.provenance = provenance;
         version.createdBy = actor(actor);
-        version.persistAndFlush();
+        store.add(version);
 
         for (ComponentData component : components) {
             DocumentVersionComponent entity = new DocumentVersionComponent();
@@ -425,7 +408,7 @@ public class DocumentVersionService {
             entity.sha256 = component.sha256();
             entity.sizeBytes = component.size();
             entity.metadata = component.metadata();
-            entity.persist();
+            store.add(entity);
         }
         return version;
     }
@@ -462,6 +445,7 @@ public class DocumentVersionService {
             if (ordinal < 0) {
                 throw invalid("INVALID_MANIFEST", "Component ordinal cannot be negative");
             }
+            packageContentStore.validateNamespace(request.metadata());
             DecodedContent decoded = decode(request);
             if ("report".equals(type) && decoded.bytes().length == 0) {
                 throw incomplete("INCOMPLETE_VERSION", "Report content cannot be empty");
@@ -522,7 +506,7 @@ public class DocumentVersionService {
         List<DocumentVersionContracts.AuthorSnapshot> authors = metadata.authors();
         if (authors == null || authors.isEmpty()) {
             authors = (metadata.authorIds() == null ? List.<UUID>of() : metadata.authorIds()).stream()
-                    .map(id -> (Author) Author.findById(id))
+                    .map(id -> store.state().authors.get(id))
                     .filter(Objects::nonNull)
                     .map(author -> new DocumentVersionContracts.AuthorSnapshot(
                             author.id, author.name, author.position, author.email))
@@ -624,8 +608,7 @@ public class DocumentVersionService {
                 throw invalid("INVALID_MANIFEST", "Invalid Base64 component content");
             }
         } else if (!isBlank(request.uploadId())) {
-            throw unavailable("CONTENT_STORE_UNAVAILABLE",
-                    "Content upload " + request.uploadId() + " is not available");
+            bytes = packageContentStore.read(request);
         } else {
             throw incomplete("INCOMPLETE_VERSION", "Component content is required");
         }
@@ -634,9 +617,9 @@ public class DocumentVersionService {
 
     private DocumentVersionResponse replay(
             DocumentRecord document, String idempotencyKey, String operationType, String payloadHash) {
-        DocumentVersionOperation operation = DocumentVersionOperation
-                .find("document = ?1 and idempotencyKey = ?2", document, idempotencyKey)
-                .firstResult();
+        DocumentVersionOperation operation = store.state().operations.values().stream()
+                .filter(item -> item.document == document && item.idempotencyKey.equals(idempotencyKey))
+                .findFirst().orElse(null);
         if (operation == null) {
             return null;
         }
@@ -658,7 +641,7 @@ public class DocumentVersionService {
         operation.operationType = operationType;
         operation.requestSha256 = payloadHash;
         operation.versionId = versionId;
-        operation.persist();
+        store.add(operation);
     }
 
     private void ensureExpectedVersion(DocumentRecord document, UUID expectedCurrentVersionId) {
@@ -668,24 +651,21 @@ public class DocumentVersionService {
     }
 
     private long nextSequence(DocumentRecord document) {
-        Long sequence = entityManager.createQuery(
-                        "select max(v.sequence) from DocumentVersion v where v.document = :document", Long.class)
-                .setParameter("document", document)
-                .getSingleResult();
-        return sequence == null ? 1 : sequence + 1;
+        return store.state().documentVersions.values().stream()
+                .filter(version -> version.document == document)
+                .mapToLong(version -> version.sequence).max().orElse(0) + 1;
     }
 
     private DocumentVersion requiredVersion(DocumentRecord document, UUID versionId) {
-        DocumentVersion version = DocumentVersion.find("document = ?1 and id = ?2", document, versionId)
-                .firstResult();
-        if (version == null) {
+        DocumentVersion version = store.state().documentVersions.get(versionId);
+        if (version == null || version.document != document) {
             throw notFound("VERSION_NOT_FOUND", "Version not found: " + versionId);
         }
         return version;
     }
 
     private DocumentRecord lockDocument(UUID documentId) {
-        DocumentRecord document = entityManager.find(DocumentRecord.class, documentId, LockModeType.PESSIMISTIC_WRITE);
+        DocumentRecord document = store.state().records.get(documentId);
         if (document == null || document.deletedAt != null) {
             throw notFound("DOCUMENT_NOT_FOUND", "Document not found: " + documentId);
         }
@@ -693,7 +673,7 @@ public class DocumentVersionService {
     }
 
     private DocumentRecord requiredDocument(UUID documentId) {
-        DocumentRecord document = DocumentRecord.findById(documentId);
+        DocumentRecord document = store.state().records.get(documentId);
         if (document == null || document.deletedAt != null) {
             throw notFound("DOCUMENT_NOT_FOUND", "Document not found: " + documentId);
         }
@@ -701,7 +681,7 @@ public class DocumentVersionService {
     }
 
     private DocumentRecord requiredStoredDocument(UUID documentId) {
-        DocumentRecord document = DocumentRecord.findById(documentId);
+        DocumentRecord document = store.state().records.get(documentId);
         if (document == null) {
             throw notFound("DOCUMENT_NOT_FOUND", "Document not found: " + documentId);
         }
@@ -709,7 +689,8 @@ public class DocumentVersionService {
     }
 
     private DocumentRecord requiredDocumentByName(String name) {
-        DocumentRecord document = DocumentRecord.find("name = ?1 and deletedAt is null", name).firstResult();
+        DocumentRecord document = store.state().records.values().stream()
+                .filter(item -> item.name.equals(name) && item.deletedAt == null).findFirst().orElse(null);
         if (document == null) {
             throw notFound("DOCUMENT_NOT_FOUND", "Document not found: " + name);
         }
@@ -717,7 +698,7 @@ public class DocumentVersionService {
     }
 
     private VersionedDocumentResponse documentResponse(DocumentRecord document) {
-        DocumentDraft draft = DocumentDraft.find("document", document).firstResult();
+        DocumentDraft draft = draft(document);
         return new VersionedDocumentResponse(
                 document.id,
                 document.name,
@@ -786,9 +767,10 @@ public class DocumentVersionService {
     }
 
     private List<DocumentVersionComponent> components(DocumentVersion version) {
-        return DocumentVersionComponent.<DocumentVersionComponent>find(
-                        "version = ?1 order by ordinal, componentType, logicalPath", version)
-                .list();
+        return store.state().components.values().stream().filter(component -> component.version == version)
+                .sorted(Comparator.comparingInt((DocumentVersionComponent component) -> component.ordinal)
+                        .thenComparing(component -> component.componentType)
+                        .thenComparing(component -> component.logicalPath)).toList();
     }
 
     private Map<String, DocumentVersionComponent> indexedComponents(DocumentVersion version) {
@@ -867,6 +849,7 @@ public class DocumentVersionService {
         document.description = metadata.description();
         document.projectManager = metadata.projectManager();
         document.locale = metadata.locale();
+        document.updatedAt = LocalDateTime.now();
     }
 
     private DocumentMetadata canonicalMetadata(DocumentRequest request) {
@@ -875,7 +858,7 @@ public class DocumentVersionService {
         }
         List<com.shiftwise.ai.kubeoptix.documents.DocumentVersionContracts.AuthorSnapshot> authors = List.of();
         if (request.authorId() != null) {
-            Author author = Author.findById(request.authorId());
+            Author author = store.state().authors.get(request.authorId());
             if (author != null) {
                 authors = List.of(new com.shiftwise.ai.kubeoptix.documents.DocumentVersionContracts.AuthorSnapshot(
                         author.id, author.name, author.position, author.email));
@@ -909,8 +892,12 @@ public class DocumentVersionService {
         entity.payload = json(draft);
         entity.expectedCurrentVersionId = draft.expectedCurrentVersionId();
         entity.updatedBy = actor(actor);
-        entity.persist();
+        store.add(entity);
         return entity;
+    }
+
+    private DocumentDraft draft(DocumentRecord document) {
+        return store.state().drafts.values().stream().filter(item -> item.document == document).findFirst().orElse(null);
     }
 
     private String draftEtag(DocumentDraft draft) {

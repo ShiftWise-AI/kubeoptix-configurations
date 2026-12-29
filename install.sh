@@ -3,20 +3,14 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-DATABASE_RELEASE_NAME="${DATABASE_RELEASE_NAME:-kubeoptix-db}"
 APPLICATION_RELEASE_NAME="${APPLICATION_RELEASE_NAME:-kubeoptix-configurations}"
 NAMESPACE="${NAMESPACE:-shiftwise-ai}"
-DATABASE_CHART_PATH="${DATABASE_CHART_PATH:-${REPO_ROOT}/helm/postgresql}"
 APPLICATION_CHART_PATH="${APPLICATION_CHART_PATH:-${REPO_ROOT}/helm/configurations-api}"
-POSTGRESQL_PASSWORD="${POSTGRESQL_PASSWORD:-}"
-POSTGRESQL_SECRET_NAME="${POSTGRESQL_SECRET_NAME:-kubeoptix-db}"
-INSTALL_DATABASE="${INSTALL_DATABASE:-true}"
 INSTALL_APPLICATION="${INSTALL_APPLICATION:-true}"
 COPY_GIT_SOURCE_SECRET="${COPY_GIT_SOURCE_SECRET:-true}"
 GIT_SOURCE_SECRET_NAME="${GIT_SOURCE_SECRET_NAME:-gitlab}"
 GIT_SOURCE_SECRET_NAMESPACE="${GIT_SOURCE_SECRET_NAMESPACE:-github-auth}"
 RUN_POST_INSTALL_CLEANUP="${RUN_POST_INSTALL_CLEANUP:-true}"
-DATABASE_HELM_ARGS="${DATABASE_HELM_ARGS:-}"
 APPLICATION_HELM_ARGS="${APPLICATION_HELM_ARGS:-}"
 WAIT_FOR_APPLICATION_BUILD="${WAIT_FOR_APPLICATION_BUILD:-true}"
 APPLICATION_BUILD_TIMEOUT_SECONDS="${APPLICATION_BUILD_TIMEOUT_SECONDS:-1800}"
@@ -26,15 +20,6 @@ APPLICATION_ROLLOUT_TIMEOUT_SECONDS="${APPLICATION_ROLLOUT_TIMEOUT_SECONDS:-900}
 APPLICATION_ROLLOUT_POLL_INTERVAL_SECONDS="${APPLICATION_ROLLOUT_POLL_INTERVAL_SECONDS:-5}"
 REQUIRE_GIT_SOURCE_SECRET="${REQUIRE_GIT_SOURCE_SECRET:-false}"
 BUILD_SOURCE_SECRET_ENABLED="true"
-
-generate_postgresql_password() {
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex 24
-    return
-  fi
-
-  od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
-}
 
 detect_kube_client() {
   if command -v oc >/dev/null 2>&1; then
@@ -426,12 +411,7 @@ copy_git_source_secret() {
 
 KUBE_CLIENT="$(detect_kube_client || true)"
 
-declare -a DATABASE_HELM_ARGS_ARRAY=()
 declare -a APPLICATION_HELM_ARGS_ARRAY=("$@")
-
-if [[ -n "${DATABASE_HELM_ARGS}" ]]; then
-  read -r -a DATABASE_HELM_ARGS_ARRAY <<< "${DATABASE_HELM_ARGS}"
-fi
 
 if [[ -n "${APPLICATION_HELM_ARGS}" ]]; then
   read -r -a APPLICATION_HELM_EXTRA_ARGS_ARRAY <<< "${APPLICATION_HELM_ARGS}"
@@ -445,34 +425,9 @@ fi
 
 check_cluster_access "${KUBE_CLIENT}"
 
-if [[ "${INSTALL_DATABASE}" == "true" && -z "${POSTGRESQL_PASSWORD}" ]]; then
-
-  if [[ -n "${KUBE_CLIENT}" ]]; then
-    POSTGRESQL_PASSWORD="$("${KUBE_CLIENT}" get secret "${POSTGRESQL_SECRET_NAME}" \
-      --namespace "${NAMESPACE}" \
-      --output 'jsonpath={.data.POSTGRESQL_PASSWORD}' 2>/dev/null | base64 --decode || true)"
-  fi
-
-  if [[ -n "${POSTGRESQL_PASSWORD}" ]]; then
-    echo "Using existing PostgreSQL password from secret '${POSTGRESQL_SECRET_NAME}'."
-  else
-    POSTGRESQL_PASSWORD="$(generate_postgresql_password)"
-    echo "Generated a random PostgreSQL password for this installation."
-    echo "After installation, retrieve it with: oc get secret ${POSTGRESQL_SECRET_NAME} -n ${NAMESPACE} -o jsonpath='{.data.POSTGRESQL_PASSWORD}' | base64 -d"
-  fi
-fi
-
 if [[ "${INSTALL_APPLICATION}" == "true" && -n "${KUBE_CLIENT}" ]]; then
   "${KUBE_CLIENT}" create namespace "${NAMESPACE}" >/dev/null 2>&1 || true
   copy_git_source_secret "${KUBE_CLIENT}"
-fi
-
-if [[ "${INSTALL_DATABASE}" == "true" ]]; then
-  helm upgrade --install "${DATABASE_RELEASE_NAME}" "${DATABASE_CHART_PATH}" \
-    --namespace "${NAMESPACE}" \
-    --create-namespace \
-    --set-string postgresql.password="${POSTGRESQL_PASSWORD}" \
-    "${DATABASE_HELM_ARGS_ARRAY[@]}"
 fi
 
 if [[ "${INSTALL_APPLICATION}" == "true" ]]; then

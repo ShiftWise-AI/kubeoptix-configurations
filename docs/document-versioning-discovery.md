@@ -1,5 +1,7 @@
 # Discovery: versionamento integral de documentos e rollback
 
+> Documento histórico: as referências ao PostgreSQL e ao modelo anterior não descrevem o armazenamento atual.
+
 ## 1. Escopo e método
 
 Esta análise cobre o estado atual observável em `kubeoptix-configurations`,

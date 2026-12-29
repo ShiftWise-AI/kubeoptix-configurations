@@ -6,12 +6,20 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipInputStream;
 
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Test;
 
 import io.quarkus.test.junit.QuarkusTest;
@@ -20,6 +28,76 @@ import jakarta.ws.rs.core.MediaType;
 
 @QuarkusTest
 class DocumentVersioningEndpointsTest {
+
+    @ConfigProperty(name = "kubeoptix.storage.configuration-dir")
+    String configurationDirectory;
+
+    @Test
+    void publishesOnlyExplicitNamespacesFoundInCollectionManifests() throws Exception {
+        Path run = Files.createDirectories(Path.of(configurationDirectory).getParent()
+                .resolve("assessment/_collection-metadata/run-" + UUID.randomUUID()));
+        Path manifest = run.resolve("manifest.json");
+        String collection = """
+                {"schema_version":1,"artifacts":[{"namespace":"team-a","path":"team-a/apps/data.json","producer":"harvester","sha256":"%s"}]}
+                """.formatted("a".repeat(64));
+        Files.writeString(manifest, collection);
+        String documentId = createDocument("namespace-" + UUID.randomUUID());
+        String body = """
+                {"description":"Namespace publication","metadata":%s,"components":[{
+                  "type":"report","path":"report.md","mediaType":"text/markdown","content":"# Report",
+                  "metadata":"{\\"namespace\\":\\"%%s\\"}"
+                }]}
+                """.formatted(metadata());
+        given().contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", UUID.randomUUID().toString())
+                .body(body.formatted("unknown")).post("/documents/{id}/versions", documentId)
+                .then().statusCode(400).body("code", equalTo("INVALID_MANIFEST"));
+        given().contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", UUID.randomUUID().toString())
+                .body(body.formatted("team-a")).post("/documents/{id}/versions", documentId)
+                .then().statusCode(201).body("components[0].metadata", equalTo("{\"namespace\":\"team-a\"}"));
+        org.junit.jupiter.api.Assertions.assertEquals(collection, Files.readString(manifest));
+    }
+
+    @Test
+    void publishesImmutableSnapshotFromExistingPackageManifest() throws Exception {
+        String uploadId = UUID.randomUUID().toString();
+        Path packageDirectory = Files.createDirectories(Path.of(configurationDirectory).getParent()
+                .resolve("reports/.document-packages").resolve(UUID.randomUUID().toString()));
+        Path componentDirectory = Files.createDirectory(packageDirectory.resolve("components"));
+        byte[] report = "# Package report".getBytes(StandardCharsets.UTF_8);
+        Path reportFile = componentDirectory.resolve("report.md");
+        Files.write(reportFile, report);
+        String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(report));
+        String manifest = """
+                {"schemaVersion":"1.0","uploadId":"%s","components":[
+                  {"type":"report","logicalPath":"report.md","mimeType":"text/markdown","size":%d,"sha256":"%s"}
+                ]}
+                """.formatted(uploadId, report.length, checksum);
+        Path manifestFile = packageDirectory.resolve("manifest.json");
+        Files.writeString(manifestFile, manifest);
+
+        String documentId = createDocument("package-" + UUID.randomUUID());
+        String body = """
+                {"description":"Package publication","metadata":%s,"components":[{
+                  "type":"report","path":"report.md","mediaType":"text/markdown","uploadId":"%s"
+                }]}
+                """.formatted(metadata(), uploadId);
+        String versionId = given().contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", UUID.randomUUID().toString()).body(body)
+                .post("/documents/{id}/versions", documentId).then().statusCode(201).extract().path("id");
+        Files.writeString(reportFile, "# Modified");
+        byte[] archive = given().get("/documents/{id}/versions/{versionId}/archive", documentId, versionId)
+                .then().statusCode(200).extract().asByteArray();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive))) {
+            org.junit.jupiter.api.Assertions.assertEquals("report.md", zip.getNextEntry().getName());
+            org.junit.jupiter.api.Assertions.assertArrayEquals(report, zip.readAllBytes());
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(manifest, Files.readString(manifestFile));
+        given().contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .body(body.replace("\"description\"", "\"expectedCurrentVersionId\":\"" + versionId + "\",\"description\""))
+                .post("/documents/{id}/versions", documentId).then().statusCode(422)
+                .body("code", equalTo("CHECKSUM_MISMATCH"));
+    }
 
     @Test
     void acceptsDashboardDraftPayloadAndReturnsItInDocumentResponses() {

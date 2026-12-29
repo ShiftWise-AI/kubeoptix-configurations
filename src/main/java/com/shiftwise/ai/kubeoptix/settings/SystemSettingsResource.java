@@ -11,7 +11,6 @@ import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.logging.Logger;
 
-import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -59,8 +58,10 @@ public class SystemSettingsResource {
     @Inject
     XAiModelValidationService xAiModelValidationService;
 
+    @Inject
+    SystemSettingsStore settingsStore;
+
     @PUT
-    @Transactional
         @Operation(summary = "Create or update system settings", description = "Creates the only system settings record when it does not exist, or updates the existing record.")
         @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON, schema = @Schema(implementation = SystemSettingsRequest.class), examples = @ExampleObject(name = "Settings payload", value = """
                         {
@@ -78,21 +79,20 @@ public class SystemSettingsResource {
         @APIResponse(responseCode = "200", description = "System settings saved or updated.", content = @Content(mediaType = MediaType.APPLICATION_JSON, schema = @Schema(implementation = SystemSettingsResponse.class)))
     public SystemSettingsResponse saveOrUpdate(SystemSettingsRequest request) {
         validateAnonymizeApplicationLogs(request);
-        SystemSettings settings = findSettings();
-        validateLlmSelection(request, settings);
-        if (settings == null) {
-            settings = new SystemSettings();
+        return settingsStore.update(existing -> {
+            validateLlmSelection(request, existing);
+            SystemSettings settings = existing;
+            if (settings == null) {
+                settings = new SystemSettings();
+                settings.id = java.util.UUID.randomUUID();
+                settings.createdAt = java.time.LocalDateTime.now();
+            }
             apply(request, settings);
-            settings.persist();
-            return SystemSettingsResponse.from(settings);
-        }
-
-        apply(request, settings);
-        return SystemSettingsResponse.from(settings);
+            return new SystemSettingsStore.Update<>(settings, SystemSettingsResponse.from(settings));
+        });
     }
 
     @PATCH
-    @Transactional
     @Operation(summary = "Update system settings", description = "Updates the existing system settings record. Only the provided fields are changed.")
     @RequestBody(required = true, content = @Content(mediaType = MediaType.APPLICATION_JSON, schema = @Schema(implementation = SystemSettingsRequest.class), examples = @ExampleObject(name = "Partial settings payload", value = """
                     {
@@ -104,10 +104,12 @@ public class SystemSettingsResource {
     @APIResponse(responseCode = "404", description = "System settings were not configured yet.")
     public SystemSettingsResponse update(SystemSettingsRequest request) {
         validateAnonymizeApplicationLogs(request);
-        SystemSettings settings = requiredSettings();
-        validateLlmSelection(request, settings);
-        merge(request, settings);
-        return SystemSettingsResponse.from(settings);
+        return settingsStore.update(settings -> {
+            requireSettings(settings);
+            validateLlmSelection(request, settings);
+            merge(request, settings);
+            return new SystemSettingsStore.Update<>(settings, SystemSettingsResponse.from(settings));
+        });
     }
 
     @GET
@@ -129,7 +131,6 @@ public class SystemSettingsResource {
 
     @PUT
     @Path("/logo")
-    @Transactional
     @Consumes({ "image/png", "image/jpeg", "image/gif", "image/svg+xml", MediaType.APPLICATION_OCTET_STREAM })
     @Operation(summary = "Upload the system logo", description = "Stores the raw image bytes sent in the request body as the system logo.")
     @RequestBody(required = true, description = "Raw image bytes.", content = @Content(mediaType = MediaType.APPLICATION_OCTET_STREAM, schema = @Schema(type = SchemaType.STRING, format = "binary")))
@@ -140,9 +141,11 @@ public class SystemSettingsResource {
         if (logo == null || logo.length == 0) {
             throw new BadRequestException("Logo content must not be empty");
         }
-        SystemSettings settings = requiredSettings();
-        settings.logo = logo;
-        return SystemSettingsResponse.from(settings);
+        return settingsStore.update(settings -> {
+            requireSettings(settings);
+            settings.logo = logo;
+            return new SystemSettingsStore.Update<>(settings, SystemSettingsResponse.from(settings));
+        });
     }
 
     @GET
@@ -163,13 +166,15 @@ public class SystemSettingsResource {
 
     @DELETE
     @Path("/logo")
-    @Transactional
     @Operation(summary = "Remove the system logo", description = "Clears the stored logo image bytes.")
     @APIResponse(responseCode = "204", description = "Logo removed.")
     @APIResponse(responseCode = "404", description = "System settings were not configured yet.")
     public Response deleteLogo() {
-        requiredSettings().logo = null;
-        return Response.noContent().build();
+        return settingsStore.update(settings -> {
+            requireSettings(settings);
+            settings.logo = null;
+            return new SystemSettingsStore.Update<>(settings, Response.noContent().build());
+        });
     }
 
     @GET
@@ -384,12 +389,16 @@ public class SystemSettingsResource {
         return MediaType.APPLICATION_OCTET_STREAM;
     }
 
-    private static SystemSettings findSettings() {
-        return SystemSettings.findAll().firstResult();
+    private SystemSettings findSettings() {
+        return settingsStore.read();
     }
 
-    private static SystemSettings requiredSettings() {
+    private SystemSettings requiredSettings() {
         SystemSettings settings = findSettings();
+        return requireSettings(settings);
+    }
+
+    private static SystemSettings requireSettings(SystemSettings settings) {
         if (settings == null) {
             throw new NotFoundException("System settings were not configured yet");
         }
