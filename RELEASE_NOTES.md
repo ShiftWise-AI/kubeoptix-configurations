@@ -4,6 +4,8 @@
 
 ### Added
 
+- Added file-backed settings, documents, drafts, and version history on the shared harvester PVC, with atomic writes and storage readiness checks.
+- Added checksum validation for existing report and package manifests, and explicit namespace validation against harvester collection manifests.
 - Added document identities, mutable drafts, immutable published versions, metadata snapshots, and checksummed component manifests.
 - Added transactional, idempotent document publication and full-version restoration, plus legacy document migration endpoints.
 - Added provider-aware system settings for OpenAI, Google Gemini, Anthropic, and xAI/Grok.
@@ -14,6 +16,9 @@
 
 ### Changed
 
+- Removed PostgreSQL, Hibernate, and JDBC from the runtime, CI, and installation assets. Existing database data is not migrated; retain the database and PVC until backup and cutover are confirmed.
+- The installer provisions the settings encryption Secret for an empty configuration directory and preserves existing Secrets; direct Helm installations require the Secret to be provisioned separately.
+- The configurations chart mounts the existing `harvester-app-data` claim at `/app/data` and uses an OpenShift image trigger and an always-pull default to avoid stale images.
 - General and public settings responses now expose credential metadata instead of raw API keys.
 - Legacy `llmApiKey` and `llmModel` settings remain readable during migration and are identified as legacy until an explicit provider is selected.
 - Credential updates support explicit set, rotate, and clear actions without letting unrelated PATCH operations overwrite credentials.
@@ -29,6 +34,7 @@
 
 ### Security
 
+- Provider credentials stored in settings are encrypted using a separately mounted key; back up the Secret to retain access after redeployment.
 - Masked credential status replaces raw provider credentials in settings responses.
 - xAI provider errors include sanitized messages without exposing API credentials.
 - Anthropic provider errors omit credentials and private response data.
