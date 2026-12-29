@@ -102,9 +102,10 @@ The Quarkus configuration is in `src/main/resources/application.properties`.
 | `KUBEOPTIX_STORAGE_CONFIGURATION_DIR` | No | `/app/data/configuration` | Writable configuration directory; its parent must exist |
 | `KUBEOPTIX_SETTINGS_KEY_FILE` | No | `/run/secrets/kubeoptix/settings-key` | File containing the Base64-encoded 32-byte encryption key |
 
-Provision the encryption key separately before starting the application, and retain a secure backup.
+Retain a secure backup of the encryption key.
 Changing or losing the key makes stored credentials unreadable. Existing database data is not imported.
-The chart mounts the key from an existing Secret; see the
+The installer creates the Secret only when the shared PVC has no settings file; direct Helm
+installation requires an existing Secret. The chart mounts the key; see the
 [chart documentation](helm/configurations-api/README.md).
 
 For a new local installation, create the key once without overwriting an existing key:

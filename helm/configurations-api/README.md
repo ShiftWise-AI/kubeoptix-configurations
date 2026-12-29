@@ -24,10 +24,15 @@ The chart creates a single-instance Quarkus API workload, its internal Service, 
 - Helm 3 and an OpenShift cluster configured for OpenShift `BuildConfig` and `ImageStream` resources.
 - The existing `harvester-app-data` PVC in the same namespace. The chart mounts it read-write at `/app/data`; configure a different existing claim with `storage.existingClaim`.
 - For a ReadWriteOnce claim, ensure the StorageClass permits both pods to mount it on the same node, and configure scheduling so configurations and the harvester are co-located. The chart does not create or modify the claim.
-- An existing Secret named `kubeoptix-configurations-storage-key` with a `settings-key` entry containing a Base64-encoded random 32-byte key. Configure another Secret with `storage.settingsKeySecret`. Keep a secure backup of the key: changing or losing it makes stored credentials unreadable.
+- A Secret named `kubeoptix-configurations-storage-key` with a `settings-key` entry containing a Base64-encoded random 32-byte key. Configure another Secret with `storage.settingsKeySecret`. Keep a secure backup of the key: changing or losing it makes stored credentials unreadable.
 - For source builds, a Git authentication Secret in the same namespace as the `BuildConfig`.
 
-Create the encryption Secret once from an existing protected key file:
+The root `install.sh` creates the Secret automatically when a running pod mounts the configured PVC
+at `/app/data` and no settings file exists. It preserves an existing Secret and refuses to generate a
+replacement when settings already exist or the PVC cannot be inspected. For a custom configuration
+directory, provision the Secret manually.
+
+For direct Helm installation, create the encryption Secret once from an existing protected key file:
 
 ```bash
 oc create secret generic kubeoptix-configurations-storage-key \

@@ -62,6 +62,54 @@ check_cluster_access() {
   fi
 }
 
+ensure_settings_key() {
+  local kube_client="${1}"
+  shift
+  local manifest secret claim existing mounts pod container mounted_claim mount_path
+  local -a secrets claims
+
+  manifest="$(helm template "${APPLICATION_RELEASE_NAME}" "${APPLICATION_CHART_PATH}" "$@" \
+    --set statefulSet.enabled=true --show-only templates/statefulset.yaml)"
+  mapfile -t secrets < <(printf '%s\n' "${manifest}" | sed -n 's/^[[:space:]]*secretName: "\(.*\)"$/\1/p')
+  mapfile -t claims < <(printf '%s\n' "${manifest}" | sed -n 's/^[[:space:]]*claimName: "\(.*\)"$/\1/p')
+  if (( ${#secrets[@]} != 1 || ${#claims[@]} != 1 )); then
+    echo "ERROR: Cannot determine the settings Secret and PVC from the rendered StatefulSet." >&2
+    return 1
+  fi
+  secret="${secrets[0]}"
+  claim="${claims[0]}"
+  existing="$("${kube_client}" get secret "${secret}" --namespace "${NAMESPACE}" \
+    --ignore-not-found --output name)"
+  if [[ -n "${existing}" ]]; then
+    return
+  fi
+  if printf '%s\n' "${manifest}" | grep -Eq 'KUBEOPTIX_STORAGE_CONFIGURATION_DIR|kubeoptix\.storage\.configuration-dir'; then
+    echo "ERROR: Provision the settings Secret manually when using a custom configuration directory." >&2
+    return 1
+  fi
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "ERROR: openssl is required to generate the settings encryption key." >&2
+    return 1
+  fi
+  mounts="$("${kube_client}" get pods --namespace "${NAMESPACE}" \
+    --output 'go-template={{range .items}}{{if eq .status.phase "Running"}}{{$pod := .}}{{range .spec.volumes}}{{if .persistentVolumeClaim}}{{$claim := .persistentVolumeClaim.claimName}}{{$volume := .name}}{{range $pod.spec.containers}}{{$container := .name}}{{range .volumeMounts}}{{if and (eq .name $volume) (not .subPath) (not .subPathExpr)}}{{printf "%s\t%s\t%s\t%s\n" $pod.metadata.name $container $claim .mountPath}}{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}')"
+  while IFS=$'\t' read -r pod container mounted_claim mount_path; do
+    if [[ "${mounted_claim}" != "${claim}" || "${mount_path}" != "/app/data" ]]; then
+      continue
+    fi
+    if ! "${kube_client}" exec -i --namespace "${NAMESPACE}" "${pod}" --container "${container}" \
+      -- sh -s -- /app/data < "${REPO_ROOT}/scripts/check-settings-storage.sh"; then
+      echo "ERROR: Existing settings or inaccessible storage; restore the original settings Secret." >&2
+      return 1
+    fi
+    openssl rand -base64 32 | "${kube_client}" create secret generic "${secret}" \
+      --namespace "${NAMESPACE}" --from-file=settings-key=/dev/stdin
+    return
+  done <<< "${mounts}"
+  echo "ERROR: No running pod mounts PVC '${claim}' at /app/data; provision the Secret manually." >&2
+  return 1
+}
+
 wait_for_application_build() {
   local kube_client="${1}"
   local build_name="${2:-}"
@@ -442,6 +490,7 @@ if [[ "${INSTALL_APPLICATION}" == "true" ]]; then
   fi
 
   BASE_APPLICATION_HELM_ARGS+=("${APPLICATION_HELM_ARGS_ARRAY[@]}")
+  ensure_settings_key "${KUBE_CLIENT}" "${BASE_APPLICATION_HELM_ARGS[@]}"
 
   statefulset_exists=""
   previous_image_id=""
