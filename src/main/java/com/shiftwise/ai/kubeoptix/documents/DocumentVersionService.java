@@ -371,6 +371,29 @@ public class DocumentVersionService {
         document.updatedAt = document.deletedAt;
     }
 
+    public void deleteDocumentPermanently(UUID documentId) {
+        DocumentRecord document = store.state().records.get(documentId);
+        if (document == null) {
+            throw notFound("DOCUMENT_NOT_FOUND", "Document not found: " + documentId);
+        }
+        var state = store.state();
+        Set<UUID> versionIds = state.documentVersions.values().stream()
+                .filter(version -> version.document.id.equals(documentId))
+                .map(version -> version.id)
+                .collect(java.util.stream.Collectors.toSet());
+        state.components.values().removeIf(component -> versionIds.contains(component.version.id));
+        state.documentVersions.values().removeIf(version -> versionIds.contains(version.id));
+        state.drafts.values().removeIf(draft -> draft.document.id.equals(documentId));
+        state.operations.values().removeIf(operation -> operation.document.id.equals(documentId));
+        state.records.remove(documentId);
+
+        Set<String> legacyNames = state.documents.keySet().stream()
+                .filter(name -> LegacyDocumentMigrationService.baseName(name).equals(document.name))
+                .collect(java.util.stream.Collectors.toSet());
+        state.versions.values().removeIf(version -> legacyNames.contains(version.document.documentName));
+        legacyNames.forEach(state.documents::remove);
+    }
+
     private DocumentVersion persistVersion(
             DocumentRecord document,
             String description,

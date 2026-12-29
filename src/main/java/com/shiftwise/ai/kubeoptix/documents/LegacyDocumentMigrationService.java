@@ -87,7 +87,7 @@ public class LegacyDocumentMigrationService {
         return new MigrationResult(documents, versions, conflicts, skipped);
     }
 
-    private static String baseName(String name) {
+    static String baseName(String name) {
         return LEGACY_SUFFIX.matcher(name).replaceFirst("");
     }
 
