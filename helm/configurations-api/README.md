@@ -34,6 +34,17 @@ oc create secret generic kubeoptix-configurations-storage-key \
   --namespace shiftwise-ai --from-file=settings-key=/secure/path/settings-key
 ```
 
+For a new installation with no existing settings, a key can instead be generated directly:
+
+```bash
+set -o pipefail
+openssl rand -base64 32 | oc create secret generic kubeoptix-configurations-storage-key \
+  --namespace shiftwise-ai --from-file=settings-key=/dev/stdin
+```
+
+Back up the Secret securely. Do not generate a replacement for existing encrypted settings.
+The Secret is managed separately from the chart so upgrades and uninstalls do not replace or remove it.
+
 ## Quick Start
 
 Render the chart before installing:
@@ -64,6 +75,7 @@ The chart creates:
 - An OpenShift `ImageStream` and `BuildConfig` that default to the public repository's `main` branch.
 
 Use `values.yaml` or a custom values file to adjust the image, resource requests/limits, probes, storage, and source build settings. Do not put encryption keys or Git tokens in a committed values file.
+The OpenShift image trigger is attached to the StatefulSet, and the default pull policy is `Always` to avoid starting an outdated image with a reused tag.
 
 System settings, the logo, documents, and their history use the PVC. Settings credentials are encrypted with the mounted Secret. Existing database data is not migrated. Preserve the old database, its PVC, and its Secret until an operational backup and cutover are confirmed.
 
