@@ -4,7 +4,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
-import jakarta.transaction.Transactional;
+import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -20,11 +20,15 @@ import jakarta.ws.rs.core.Response;
 @Path("/costumers-list")
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
+@StorageTransaction
 public class CustomersResource {
+
+    @Inject
+    DocumentStore store;
 
     @GET
     public List<PersonResponse> list() {
-        return Customer.<Customer>listAll().stream().map(PersonResponse::from).toList();
+        return store.state().customers.values().stream().map(PersonResponse::from).toList();
     }
 
     @GET
@@ -34,17 +38,15 @@ public class CustomersResource {
     }
 
     @POST
-    @Transactional
     public Response create(PersonRequest request) {
         Customer customer = new Customer();
         apply(request, customer);
-        customer.persist();
+        store.add(customer);
         return Response.created(URI.create("/costumers-list/" + customer.id)).entity(PersonResponse.from(customer)).build();
     }
 
     @PUT
     @Path("/{id}")
-    @Transactional
     public PersonResponse update(UUID id, PersonRequest request) {
         Customer customer = requiredCustomer(id);
         apply(request, customer);
@@ -53,14 +55,17 @@ public class CustomersResource {
 
     @DELETE
     @Path("/{id}")
-    @Transactional
     public Response delete(UUID id) {
-        requiredCustomer(id).delete();
+        Customer customer = requiredCustomer(id);
+        if (store.state().documents.values().stream().anyMatch(document -> document.customer == customer)) {
+            throw new jakarta.ws.rs.InternalServerErrorException("Customer is referenced by a document");
+        }
+        store.state().customers.remove(id);
         return Response.noContent().build();
     }
 
-    private static Customer requiredCustomer(UUID id) {
-        Customer customer = Customer.findById(id);
+    private Customer requiredCustomer(UUID id) {
+        Customer customer = store.state().customers.get(id);
         if (customer == null) {
             throw new NotFoundException("Customer not found: " + id);
         }

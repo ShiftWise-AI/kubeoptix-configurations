@@ -35,6 +35,7 @@ import jakarta.ws.rs.core.Response;
 @Path("/documents/{documentId}")
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
+@StorageTransaction
 public class DocumentVersionsResource {
 
     @Inject
@@ -127,6 +128,7 @@ public class DocumentVersionsResource {
 
     @POST
     @Path("/versions/{versionId}/compare")
+    @StorageTransaction(readOnly = true)
     @Operation(summary = "Compare immutable document versions")
     public VersionComparisonResponse compare(
             @PathParam("documentId") UUID documentId,

@@ -24,7 +24,6 @@ import com.shiftwise.ai.kubeoptix.documents.DocumentVersionContracts.DocumentMet
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 
 @ApplicationScoped
 public class LegacyDocumentMigrationService {
@@ -35,9 +34,12 @@ public class LegacyDocumentMigrationService {
     @Inject
     ObjectMapper objectMapper;
 
-    @Transactional
+    @Inject
+    DocumentStore store;
+
     public MigrationResult migrateAll(String actor) {
-        List<Document> legacyDocuments = Document.<Document>find("deletedAt is null").list();
+        List<Document> legacyDocuments = store.state().documents.values().stream()
+                .filter(document -> document.deletedAt == null).toList();
         Map<String, List<Document>> grouped = legacyDocuments.stream()
                 .collect(Collectors.groupingBy(
                         document -> baseName(document.documentName),
@@ -49,7 +51,7 @@ public class LegacyDocumentMigrationService {
         int conflicts = 0;
         int skipped = 0;
         for (Map.Entry<String, List<Document>> entry : grouped.entrySet()) {
-            if (DocumentRecord.find("name", entry.getKey()).firstResult() != null) {
+            if (store.state().records.values().stream().anyMatch(document -> document.name.equals(entry.getKey()))) {
                 skipped++;
                 continue;
             }
@@ -61,7 +63,7 @@ public class LegacyDocumentMigrationService {
             document.description = metadata.description();
             document.projectManager = metadata.projectManager();
             document.locale = metadata.locale();
-            document.persistAndFlush();
+            store.add(document);
             documents++;
 
             List<LegacyVersion> migrated = sourceVersions(sources);
@@ -76,9 +78,10 @@ public class LegacyDocumentMigrationService {
                 versions++;
             }
             if (!conflicting && !migrated.isEmpty()) {
-                document.currentVersionId = DocumentVersion.<DocumentVersion>find(
-                                "document = ?1 and sequence = ?2", document, sequence)
-                        .singleResult().id;
+                long latestSequence = sequence;
+                document.currentVersionId = store.state().documentVersions.values().stream()
+                        .filter(version -> version.document == document && version.sequence == latestSequence)
+                        .findFirst().orElseThrow().id;
             }
         }
         return new MigrationResult(documents, versions, conflicts, skipped);
@@ -91,7 +94,8 @@ public class LegacyDocumentMigrationService {
     private List<LegacyVersion> sourceVersions(List<Document> documents) {
         List<Version> versions = new ArrayList<>();
         for (Document document : documents) {
-            versions.addAll(Version.<Version>find("document", document).list());
+            versions.addAll(store.state().versions.values().stream()
+                    .filter(version -> version.document == document).toList());
         }
         Map<LegacyVersionContent, LegacyVersion> unique = new LinkedHashMap<>();
         for (Version version : versions.stream()
@@ -181,7 +185,7 @@ public class LegacyDocumentMigrationService {
                 : "complete";
         version.provenance = "migrated-current-metadata";
         version.createdBy = actor == null || actor.isBlank() ? "legacy-migration" : actor;
-        version.persistAndFlush();
+        store.add(version);
 
         DocumentVersionComponent component = new DocumentVersionComponent();
         component.version = version;
@@ -196,7 +200,7 @@ public class LegacyDocumentMigrationService {
                 "appendices", "not-captured",
                 "assets", "not-captured",
                 "metadataHistoricallyReliable", false));
-        component.persist();
+        store.add(component);
     }
 
     private String json(Object value) {

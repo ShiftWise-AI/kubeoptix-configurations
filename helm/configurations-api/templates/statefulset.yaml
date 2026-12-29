@@ -5,6 +5,11 @@ metadata:
   name: {{ include "kubeoptix-configurations.fullname" . }}
   labels:
     {{- include "kubeoptix-configurations.labels" . | nindent 4 }}
+  {{- if .Values.buildConfig.enabled }}
+  annotations:
+    image.openshift.io/triggers: >-
+      [{"from":{"kind":"ImageStreamTag","name":{{ .Values.buildConfig.outputImageStreamTag | toJson }},"namespace":{{ .Release.Namespace | toJson }}},"fieldPath":"spec.template.spec.containers[?(@.name==\"kubeoptix-configurations\")].image"}]
+  {{- end }}
 spec:
   serviceName: {{ .Values.service.name }}
   replicas: 1
@@ -18,13 +23,10 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- with .Values.podAnnotations }}
       annotations:
-        # Redeploys the pod automatically whenever a new image is pushed to the ImageStream.
-        image.openshift.io/triggers: >-
-          [{"from":{"kind":"ImageStreamTag","name":"kubeoptix-configurations:1.0.0","namespace":"{{ .Release.Namespace }}"},"fieldPath":"spec.template.spec.containers[?(@.name==\"kubeoptix-configurations\")].image"}]
-        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "kubeoptix-configurations.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
@@ -43,13 +45,17 @@ spec:
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          envFrom:
-            - secretRef:
-                name: {{ .Values.database.secretName }}
           {{- with .Values.env }}
           env:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          volumeMounts:
+            - name: harvester-data
+              mountPath: /app/data
+              readOnly: false
+            - name: settings-key
+              mountPath: /run/secrets/kubeoptix
+              readOnly: true
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
@@ -80,6 +86,16 @@ spec:
             failureThreshold: {{ .Values.probes.startup.failureThreshold }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: harvester-data
+          persistentVolumeClaim:
+            claimName: {{ required "storage.existingClaim is required" .Values.storage.existingClaim | quote }}
+        - name: settings-key
+          secret:
+            secretName: {{ required "storage.settingsKeySecret is required" .Values.storage.settingsKeySecret | quote }}
+            items:
+              - key: settings-key
+                path: settings-key
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

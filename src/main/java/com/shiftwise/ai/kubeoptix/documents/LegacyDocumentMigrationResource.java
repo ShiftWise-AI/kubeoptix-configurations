@@ -13,6 +13,7 @@ import jakarta.ws.rs.core.MediaType;
 
 @Path("/documents/legacy-migration")
 @Produces(MediaType.APPLICATION_JSON)
+@StorageTransaction
 public class LegacyDocumentMigrationResource {
 
     @Inject

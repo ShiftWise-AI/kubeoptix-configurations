@@ -4,7 +4,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
-import jakarta.transaction.Transactional;
+import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -20,11 +20,15 @@ import jakarta.ws.rs.core.Response;
 @Path("/authors")
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
+@StorageTransaction
 public class AuthorsResource {
+
+    @Inject
+    DocumentStore store;
 
     @GET
     public List<PersonResponse> list() {
-        return Author.<Author>listAll().stream().map(PersonResponse::from).toList();
+        return store.state().authors.values().stream().map(PersonResponse::from).toList();
     }
 
     @GET
@@ -34,17 +38,15 @@ public class AuthorsResource {
     }
 
     @POST
-    @Transactional
     public Response create(PersonRequest request) {
         Author author = new Author();
         apply(request, author);
-        author.persist();
+        store.add(author);
         return Response.created(URI.create("/authors/" + author.id)).entity(PersonResponse.from(author)).build();
     }
 
     @PUT
     @Path("/{id}")
-    @Transactional
     public PersonResponse update(UUID id, PersonRequest request) {
         Author author = requiredAuthor(id);
         apply(request, author);
@@ -53,14 +55,17 @@ public class AuthorsResource {
 
     @DELETE
     @Path("/{id}")
-    @Transactional
     public Response delete(UUID id) {
-        requiredAuthor(id).delete();
+        Author author = requiredAuthor(id);
+        if (store.state().documents.values().stream().anyMatch(document -> document.author == author)) {
+            throw new jakarta.ws.rs.InternalServerErrorException("Author is referenced by a document");
+        }
+        store.state().authors.remove(id);
         return Response.noContent().build();
     }
 
-    private static Author requiredAuthor(UUID id) {
-        Author author = Author.findById(id);
+    private Author requiredAuthor(UUID id) {
+        Author author = store.state().authors.get(id);
         if (author == null) {
             throw new NotFoundException("Author not found: " + id);
         }

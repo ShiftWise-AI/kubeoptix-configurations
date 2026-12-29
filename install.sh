@@ -3,20 +3,14 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-DATABASE_RELEASE_NAME="${DATABASE_RELEASE_NAME:-kubeoptix-db}"
 APPLICATION_RELEASE_NAME="${APPLICATION_RELEASE_NAME:-kubeoptix-configurations}"
 NAMESPACE="${NAMESPACE:-shiftwise-ai}"
-DATABASE_CHART_PATH="${DATABASE_CHART_PATH:-${REPO_ROOT}/helm/postgresql}"
 APPLICATION_CHART_PATH="${APPLICATION_CHART_PATH:-${REPO_ROOT}/helm/configurations-api}"
-POSTGRESQL_PASSWORD="${POSTGRESQL_PASSWORD:-}"
-POSTGRESQL_SECRET_NAME="${POSTGRESQL_SECRET_NAME:-kubeoptix-db}"
-INSTALL_DATABASE="${INSTALL_DATABASE:-true}"
 INSTALL_APPLICATION="${INSTALL_APPLICATION:-true}"
 COPY_GIT_SOURCE_SECRET="${COPY_GIT_SOURCE_SECRET:-true}"
 GIT_SOURCE_SECRET_NAME="${GIT_SOURCE_SECRET_NAME:-gitlab}"
 GIT_SOURCE_SECRET_NAMESPACE="${GIT_SOURCE_SECRET_NAMESPACE:-github-auth}"
 RUN_POST_INSTALL_CLEANUP="${RUN_POST_INSTALL_CLEANUP:-true}"
-DATABASE_HELM_ARGS="${DATABASE_HELM_ARGS:-}"
 APPLICATION_HELM_ARGS="${APPLICATION_HELM_ARGS:-}"
 WAIT_FOR_APPLICATION_BUILD="${WAIT_FOR_APPLICATION_BUILD:-true}"
 APPLICATION_BUILD_TIMEOUT_SECONDS="${APPLICATION_BUILD_TIMEOUT_SECONDS:-1800}"
@@ -26,15 +20,6 @@ APPLICATION_ROLLOUT_TIMEOUT_SECONDS="${APPLICATION_ROLLOUT_TIMEOUT_SECONDS:-900}
 APPLICATION_ROLLOUT_POLL_INTERVAL_SECONDS="${APPLICATION_ROLLOUT_POLL_INTERVAL_SECONDS:-5}"
 REQUIRE_GIT_SOURCE_SECRET="${REQUIRE_GIT_SOURCE_SECRET:-false}"
 BUILD_SOURCE_SECRET_ENABLED="true"
-
-generate_postgresql_password() {
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex 24
-    return
-  fi
-
-  od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
-}
 
 detect_kube_client() {
   if command -v oc >/dev/null 2>&1; then
@@ -75,6 +60,54 @@ check_cluster_access() {
     echo "Hint: verify KUBECONFIG/current-context and test with 'helm ls -A'." >&2
     return 1
   fi
+}
+
+ensure_settings_key() {
+  local kube_client="${1}"
+  shift
+  local manifest secret claim existing mounts pod container mounted_claim mount_path
+  local -a secrets claims
+
+  manifest="$(helm template "${APPLICATION_RELEASE_NAME}" "${APPLICATION_CHART_PATH}" "$@" \
+    --set statefulSet.enabled=true --show-only templates/statefulset.yaml)"
+  mapfile -t secrets < <(printf '%s\n' "${manifest}" | sed -n 's/^[[:space:]]*secretName: "\(.*\)"$/\1/p')
+  mapfile -t claims < <(printf '%s\n' "${manifest}" | sed -n 's/^[[:space:]]*claimName: "\(.*\)"$/\1/p')
+  if (( ${#secrets[@]} != 1 || ${#claims[@]} != 1 )); then
+    echo "ERROR: Cannot determine the settings Secret and PVC from the rendered StatefulSet." >&2
+    return 1
+  fi
+  secret="${secrets[0]}"
+  claim="${claims[0]}"
+  existing="$("${kube_client}" get secret "${secret}" --namespace "${NAMESPACE}" \
+    --ignore-not-found --output name)"
+  if [[ -n "${existing}" ]]; then
+    return
+  fi
+  if printf '%s\n' "${manifest}" | grep -Eq 'KUBEOPTIX_STORAGE_CONFIGURATION_DIR|kubeoptix\.storage\.configuration-dir'; then
+    echo "ERROR: Provision the settings Secret manually when using a custom configuration directory." >&2
+    return 1
+  fi
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "ERROR: openssl is required to generate the settings encryption key." >&2
+    return 1
+  fi
+  mounts="$("${kube_client}" get pods --namespace "${NAMESPACE}" \
+    --output 'go-template={{range .items}}{{if eq .status.phase "Running"}}{{$pod := .}}{{range .spec.volumes}}{{if .persistentVolumeClaim}}{{$claim := .persistentVolumeClaim.claimName}}{{$volume := .name}}{{range $pod.spec.containers}}{{$container := .name}}{{range .volumeMounts}}{{if and (eq .name $volume) (not .subPath) (not .subPathExpr)}}{{printf "%s\t%s\t%s\t%s\n" $pod.metadata.name $container $claim .mountPath}}{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}')"
+  while IFS=$'\t' read -r pod container mounted_claim mount_path; do
+    if [[ "${mounted_claim}" != "${claim}" || "${mount_path}" != "/app/data" ]]; then
+      continue
+    fi
+    if ! "${kube_client}" exec -i --namespace "${NAMESPACE}" "${pod}" --container "${container}" \
+      -- sh -s -- /app/data < "${REPO_ROOT}/scripts/check-settings-storage.sh"; then
+      echo "ERROR: Existing settings or inaccessible storage; restore the original settings Secret." >&2
+      return 1
+    fi
+    openssl rand -base64 32 | "${kube_client}" create secret generic "${secret}" \
+      --namespace "${NAMESPACE}" --from-file=settings-key=/dev/stdin
+    return
+  done <<< "${mounts}"
+  echo "ERROR: No running pod mounts PVC '${claim}' at /app/data; provision the Secret manually." >&2
+  return 1
 }
 
 wait_for_application_build() {
@@ -426,12 +459,7 @@ copy_git_source_secret() {
 
 KUBE_CLIENT="$(detect_kube_client || true)"
 
-declare -a DATABASE_HELM_ARGS_ARRAY=()
 declare -a APPLICATION_HELM_ARGS_ARRAY=("$@")
-
-if [[ -n "${DATABASE_HELM_ARGS}" ]]; then
-  read -r -a DATABASE_HELM_ARGS_ARRAY <<< "${DATABASE_HELM_ARGS}"
-fi
 
 if [[ -n "${APPLICATION_HELM_ARGS}" ]]; then
   read -r -a APPLICATION_HELM_EXTRA_ARGS_ARRAY <<< "${APPLICATION_HELM_ARGS}"
@@ -445,34 +473,9 @@ fi
 
 check_cluster_access "${KUBE_CLIENT}"
 
-if [[ "${INSTALL_DATABASE}" == "true" && -z "${POSTGRESQL_PASSWORD}" ]]; then
-
-  if [[ -n "${KUBE_CLIENT}" ]]; then
-    POSTGRESQL_PASSWORD="$("${KUBE_CLIENT}" get secret "${POSTGRESQL_SECRET_NAME}" \
-      --namespace "${NAMESPACE}" \
-      --output 'jsonpath={.data.POSTGRESQL_PASSWORD}' 2>/dev/null | base64 --decode || true)"
-  fi
-
-  if [[ -n "${POSTGRESQL_PASSWORD}" ]]; then
-    echo "Using existing PostgreSQL password from secret '${POSTGRESQL_SECRET_NAME}'."
-  else
-    POSTGRESQL_PASSWORD="$(generate_postgresql_password)"
-    echo "Generated a random PostgreSQL password for this installation."
-    echo "After installation, retrieve it with: oc get secret ${POSTGRESQL_SECRET_NAME} -n ${NAMESPACE} -o jsonpath='{.data.POSTGRESQL_PASSWORD}' | base64 -d"
-  fi
-fi
-
 if [[ "${INSTALL_APPLICATION}" == "true" && -n "${KUBE_CLIENT}" ]]; then
   "${KUBE_CLIENT}" create namespace "${NAMESPACE}" >/dev/null 2>&1 || true
   copy_git_source_secret "${KUBE_CLIENT}"
-fi
-
-if [[ "${INSTALL_DATABASE}" == "true" ]]; then
-  helm upgrade --install "${DATABASE_RELEASE_NAME}" "${DATABASE_CHART_PATH}" \
-    --namespace "${NAMESPACE}" \
-    --create-namespace \
-    --set-string postgresql.password="${POSTGRESQL_PASSWORD}" \
-    "${DATABASE_HELM_ARGS_ARRAY[@]}"
 fi
 
 if [[ "${INSTALL_APPLICATION}" == "true" ]]; then
@@ -487,6 +490,7 @@ if [[ "${INSTALL_APPLICATION}" == "true" ]]; then
   fi
 
   BASE_APPLICATION_HELM_ARGS+=("${APPLICATION_HELM_ARGS_ARRAY[@]}")
+  ensure_settings_key "${KUBE_CLIENT}" "${BASE_APPLICATION_HELM_ARGS[@]}"
 
   statefulset_exists=""
   previous_image_id=""

@@ -29,7 +29,7 @@
 
 KubeOptix Configurations is the platform's persistence-backed API for global system settings and report metadata. The Dashboard uses it to manage settings and report records; Reporter reads document versions, participant details, and optional branding when rendering PDFs.
 
-The service is implemented in Java with Quarkus, Hibernate ORM with Panache, and PostgreSQL. It is intended for use alongside other KubeOptix services and can be run locally or deployed to Kubernetes/OpenShift with the provided Helm charts.
+The service is implemented in Java with Quarkus and stores its data on the harvester's shared PVC.
 
 ## Key Features
 
@@ -37,17 +37,17 @@ The service is implemented in Java with Quarkus, Hibernate ORM with Panache, and
 - Provides CRUD endpoints for documents, versions, authors, and customer lists.
 - Avoids creating a duplicate version when both its description and Markdown content match the latest version.
 - Serves OpenAPI/Swagger documentation and MicroProfile health endpoints.
-- Includes separate Helm charts for the API and PostgreSQL database.
+- Includes a Helm chart for the API.
 
 ## Architecture & Ecosystem Role
 
-The API is a backend service used by the Dashboard and Reporter. PostgreSQL stores settings and report metadata; PDF rendering itself is handled by the Reporter service.
+The API is a backend service used by the Dashboard and Reporter. Settings, the logo, documents, and their version history are stored on the shared PVC. PDF rendering itself is handled by the Reporter service.
 
 ```mermaid
 flowchart LR
     Dashboard[KubeOptix Dashboard] --> API[Configurations API]
     Reporter[KubeOptix Reporter] --> API
-    API --> DB[(PostgreSQL)]
+    API --> PVC[(Shared PVC)]
     API --> Health[Health and OpenAPI endpoints]
 ```
 
@@ -61,11 +61,8 @@ flowchart LR
 │   └── settings/         # Global system settings
 ├── src/main/resources/   # Quarkus configuration
 ├── src/test/java/        # Application tests
-├── helm/
-│   ├── configurations-api/
-│   └── postgresql/
+├── helm/configurations-api/
 ├── Containerfile
-├── compose.yaml
 ├── mvnw
 └── pom.xml
 ```
@@ -73,30 +70,18 @@ flowchart LR
 ## Prerequisites
 
 - JDK 25, as specified by `maven.compiler.release` in `pom.xml`.
-- PostgreSQL reachable by the application.
-- Podman or Docker Compose for the local database; Podman or Docker for container builds.
+- A writable data directory and a separate file containing a Base64-encoded random 32-byte settings encryption key.
+- Podman or Docker for container builds.
 - Helm 3 and an authenticated cluster context for Kubernetes/OpenShift deployment.
 
 ## Quick Start
 
-Start PostgreSQL with the repository's Compose file:
+Create the encryption key as described below, then run Quarkus in development mode:
 
 ```bash
-POSTGRESQL_DATABASE=kubeoptix \
-POSTGRESQL_USER=kubeoptix \
-POSTGRESQL_PASSWORD='<change-me>' \
-POSTGRESQL_PORT=5432 \
-podman compose up -d postgresql
-```
-
-Run Quarkus in development mode:
-
-```bash
-export POSTGRESQL_HOST=localhost
-export POSTGRESQL_PORT=5432
-export POSTGRESQL_DATABASE=kubeoptix
-export POSTGRESQL_USER=kubeoptix
-export POSTGRESQL_PASSWORD='<change-me>'
+mkdir -p "$HOME/.local/share/kubeoptix-configurations/data"
+export KUBEOPTIX_STORAGE_CONFIGURATION_DIR="$HOME/.local/share/kubeoptix-configurations/data/configuration"
+export KUBEOPTIX_SETTINGS_KEY_FILE="$HOME/.config/kubeoptix-configurations/settings-key"
 ./mvnw quarkus:dev
 ```
 
@@ -110,20 +95,25 @@ Swagger UI is available at `/q/swagger-ui`; the OpenAPI document is at `/q/opena
 
 ## Configuration
 
-The Quarkus configuration is in `src/main/resources/application.properties`. PostgreSQL connection settings are supplied through environment variables:
+The Quarkus configuration is in `src/main/resources/application.properties`.
 
 | Variable | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
-| `POSTGRESQL_USER` | Yes | — | Database user |
-| `POSTGRESQL_PASSWORD` | Yes | — | Database password; provide through a secret |
-| `POSTGRESQL_DATABASE` | Yes | — | Database name |
-| `POSTGRESQL_HOST` | No | `kubeoptix-db` | Database hostname |
-| `POSTGRESQL_PORT` | No | `5432` | Database port |
+| `KUBEOPTIX_STORAGE_CONFIGURATION_DIR` | No | `/app/data/configuration` | Writable configuration directory; its parent must exist |
+| `KUBEOPTIX_SETTINGS_KEY_FILE` | No | `/run/secrets/kubeoptix/settings-key` | File containing the Base64-encoded 32-byte encryption key |
 
-For local development, the JDBC URL defaults the host to `localhost`; in the cluster it defaults to `kubeoptix-db`. Do not commit credentials or put them in a public values file. The Helm API chart reads the database Secret named `kubeoptix-db` by default.
+Retain a secure backup of the encryption key.
+Changing or losing the key makes stored credentials unreadable. Existing database data is not imported.
+The installer creates the Secret only when the shared PVC has no settings file; direct Helm
+installation requires an existing Secret. The chart mounts the key; see the
+[chart documentation](helm/configurations-api/README.md).
 
-> [!WARNING]
-> Hibernate currently uses `update` in the default and development profiles. Review `src/main/resources/application.properties` and use a managed schema-migration strategy for production; automatic updates do not replace reviewed database migrations.
+For a new local installation, create the key once without overwriting an existing key:
+
+```bash
+install -d -m 700 "$HOME/.config/kubeoptix-configurations"
+(umask 077; set -C; openssl rand -base64 32 > "$HOME/.config/kubeoptix-configurations/settings-key")
+```
 
 ## Usage & Examples
 
@@ -149,6 +139,10 @@ The service supports `GET`, `POST`, `PUT`, `PATCH`, and `DELETE` operations as a
 
 The `/costumers-list` path retains the spelling used by the current API implementation; clients must use that exact route.
 
+Version components with an `uploadId` are read from existing report packages. Their paths, media
+types, sizes, and SHA-256 checksums are verified before a version is published; its content remains
+an immutable snapshot.
+
 ### Read system settings
 
 ```bash
@@ -163,8 +157,8 @@ to `true` for new and existing settings. `GET /system-settings` returns the save
 `true` when `PUT` creates the settings. Other types are rejected. Changes apply to collections
 started after the update is persisted and do not disable independent sanitization.
 
-Update the configurations service before its consumers so existing installations receive the
-database column and its protective default before consumers use the setting.
+Update the configurations service before its consumers so the setting is available before
+consumers use it.
 
 ### Multi-provider LLM settings
 
@@ -266,7 +260,14 @@ Build the application and run the test suite:
 ./mvnw -B test
 ```
 
-Tests that use the database require PostgreSQL and the `POSTGRESQL_*` environment variables above. The CI workflow starts an ephemeral PostgreSQL service and runs `./mvnw -B -ntp verify -DskipITs=false`.
+The tests use temporary storage and do not require a database.
+
+To publish a component from an existing analyzer report manifest, use the manifest's filename
+without `.manifest.json` as `uploadId`, and use the component's `path`, `type`, `ordinal`, and
+`mediaType` from that manifest. The manifest and component checksums are verified before publication.
+To associate a component with a collected namespace, include a JSON string such as
+`{\"namespace\":\"example\"}` in its existing `metadata` field. The namespace must appear in an
+existing harvester collection manifest; legacy components without an explicit namespace remain unassociated.
 
 Build a JVM container image:
 
@@ -282,13 +283,13 @@ For a native image build, use GraalVM/native-image tooling available to the buil
 
 ### Deploy to OpenShift
 
-The repository includes `helm/configurations-api` and `helm/postgresql` charts. The root installer provisions the database and application:
+The root installer deploys the application using `helm/configurations-api`:
 
 ```bash
 ./install.sh
 ```
 
-Review the installer help and chart values before deployment. The Git source Secret must be available to the OpenShift `BuildConfig`; do not store its token in the repository.
+Provision the existing PVC and encryption Secret described in the chart documentation before deployment. Do not remove the old database, its PVC, or its Secret without an operational backup and cutover confirmation.
 
 ## Contributing
 
@@ -296,7 +297,7 @@ Contributions are welcome. Read the repository's [CONTRIBUTING.md](CONTRIBUTING.
 
 ## Security
 
-Never commit database passwords, API keys, or Git credentials. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
+Never commit encryption keys, API keys, or Git credentials. Do not report vulnerabilities through public issues; contact project maintainers through a private channel.
 
 ## License
 
