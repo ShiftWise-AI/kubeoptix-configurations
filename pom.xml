@@ -18,6 +18,7 @@
         <compiler-plugin.version>3.15.0</compiler-plugin.version>
         <jackson-bom.version>2.21.7</jackson-bom.version>
         <netty-bom.version>4.1.137.Final</netty-bom.version>
+        <parsson.version>1.1.9.redhat-00001</parsson.version>
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -55,6 +56,11 @@
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>org.eclipse.parsson</groupId>
+                <artifactId>parsson</artifactId>
+                <version>${parsson.version}</version>
+            </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>

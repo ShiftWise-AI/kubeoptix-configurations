@@ -34,6 +34,7 @@
 
 ### Security
 
+- Updated Eclipse Parsson to address CVE-2026-9563.
 - Provider credentials stored in settings are encrypted using a separately mounted key; back up the Secret to retain access after redeployment.
 - Masked credential status replaces raw provider credentials in settings responses.
 - xAI provider errors include sanitized messages without exposing API credentials.
