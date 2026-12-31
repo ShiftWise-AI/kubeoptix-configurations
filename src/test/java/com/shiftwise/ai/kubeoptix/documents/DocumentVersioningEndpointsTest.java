@@ -341,6 +341,7 @@ class DocumentVersioningEndpointsTest {
                             "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
                           }]
                         }
+
                         """.formatted(metadata()))
                 .when().post("/documents/{id}/versions", documentId)
                 .then().statusCode(422)
@@ -367,6 +368,49 @@ class DocumentVersioningEndpointsTest {
                 .when().get("/documents/{id}/versions", documentId)
                 .then().statusCode(200)
                 .body("$", hasSize(0));
+    }
+
+    @Test
+    void permanentlyDeletesVersionsDraftsAndAllowsRecreation() throws Exception {
+        String name = "permanent-" + UUID.randomUUID();
+        String marker = "report-" + UUID.randomUUID();
+        String documentId = createDocument(name);
+        String otherId = createDocument("untouched-" + UUID.randomUUID());
+        String versionId = given().contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .body(publishBody("Publication", marker, null))
+                .post("/documents/{id}/versions", documentId)
+                .then().statusCode(201).extract().path("id");
+        given().contentType(MediaType.APPLICATION_JSON)
+                .body(draftBody(marker + "-draft"))
+                .put("/documents/{id}/draft", documentId)
+                .then().statusCode(200);
+
+        given().delete("/documents/{id}/permanent", documentId).then().statusCode(204);
+        given().get("/documents/{id}", documentId).then().statusCode(404);
+        given().get("/documents/{id}/versions/{versionId}", documentId, versionId).then().statusCode(404);
+        given().get("/documents/{id}", otherId).then().statusCode(200);
+        String persisted = Files.readString(Path.of(configurationDirectory).resolve("documents.json"));
+        org.junit.jupiter.api.Assertions.assertFalse(persisted.contains(documentId));
+        org.junit.jupiter.api.Assertions.assertFalse(persisted.contains(versionId));
+        org.junit.jupiter.api.Assertions.assertFalse(persisted.contains(marker));
+        createDocument(name);
+    }
+
+    @Test
+    void permanentlyDeletesPreviouslyArchivedDocumentsAndLegacyVersions() {
+        String documentId = createDocument("archived-" + UUID.randomUUID());
+        given().delete("/documents/{id}", documentId).then().statusCode(204);
+        given().delete("/documents/{id}/permanent", documentId).then().statusCode(204);
+
+        String authorId = createPerson("/authors", "Author");
+        String customerId = createPerson("/costumers-list", "Customer");
+        String name = "legacy-delete-" + UUID.randomUUID() + "::" + authorId + "::" + customerId;
+        createLegacyDocument(name, authorId, customerId);
+        String versionId = createLegacyVersion(name, "Legacy report");
+        given().delete("/documents/{name}/permanent", name).then().statusCode(204);
+        given().get("/documents/{name}", name).then().statusCode(404);
+        given().get("/versions/{id}", versionId).then().statusCode(404);
     }
 
     @Test
@@ -439,6 +483,11 @@ class DocumentVersioningEndpointsTest {
         given()
                 .when().get("/versions/{id}", legacyVersionId)
                 .then().statusCode(200);
+
+        given().delete("/documents/{id}/permanent", documentId).then().statusCode(204);
+        given().get("/documents/{name}", firstName).then().statusCode(404);
+        given().get("/documents/{name}", secondName).then().statusCode(404);
+        given().get("/versions/{id}", legacyVersionId).then().statusCode(404);
     }
 
     @Test

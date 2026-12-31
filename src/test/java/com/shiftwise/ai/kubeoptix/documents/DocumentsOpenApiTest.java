@@ -27,6 +27,7 @@ class DocumentsOpenApiTest {
                 .body(containsString("markdownContent"))
                 .body(containsString("/documents/{documentId}/draft"))
                 .body(containsString("/documents/{documentId}/versions"))
+                .body(containsString("/documents/{documentName}/permanent"))
                 .body(containsString("/manifest"))
                 .body(containsString("/compare"))
                 .body(containsString("/restore"))

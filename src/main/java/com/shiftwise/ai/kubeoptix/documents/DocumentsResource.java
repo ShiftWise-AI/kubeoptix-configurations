@@ -113,6 +113,25 @@ public class DocumentsResource {
         return Response.noContent().build();
     }
 
+    @DELETE
+    @Path("/{documentName}/permanent")
+    @Operation(summary = "Permanently delete a document and its versions")
+    @APIResponse(responseCode = "204", description = "Document and its versions were permanently deleted.")
+    @APIResponse(responseCode = "404", description = "Document was not found.")
+    public Response deletePermanently(@PathParam("documentName") String documentName) {
+        if (isUuid(documentName)) {
+            versionService.deleteDocumentPermanently(UUID.fromString(documentName));
+        } else {
+            Document document = store.state().documents.get(documentName);
+            if (document == null) {
+                throw new NotFoundException("Document not found: " + documentName);
+            }
+            store.state().versions.values().removeIf(version -> version.document.documentName.equals(documentName));
+            store.state().documents.remove(documentName);
+        }
+        return Response.noContent().build();
+    }
+
     private Document requiredDocument(String documentName) {
         Document document = store.state().documents.get(documentName);
         if (document == null || document.deletedAt != null) {
