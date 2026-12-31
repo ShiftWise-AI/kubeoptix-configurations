@@ -15,6 +15,7 @@
     </licenses>
 
     <properties>
+        <brotli4j-bom.version>1.24.0</brotli4j-bom.version>
         <compiler-plugin.version>3.15.0</compiler-plugin.version>
         <jackson-bom.version>2.21.7</jackson-bom.version>
         <netty-bom.version>4.1.137.Final</netty-bom.version>
@@ -60,6 +61,13 @@
                 <groupId>org.eclipse.parsson</groupId>
                 <artifactId>parsson</artifactId>
                 <version>${parsson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.aayushatharva.brotli4j</groupId>
+                <artifactId>brotli4j-bom</artifactId>
+                <version>${brotli4j-bom.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson</groupId>
