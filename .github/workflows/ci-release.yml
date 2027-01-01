@@ -222,6 +222,7 @@ jobs:
           ref: develop
           path: operator
           token: ${{ secrets.OPERATOR_TOKEN }}
+          fetch-depth: 0
       - name: Set up Go for Operator validation
         if: steps.published.outputs.current == 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
