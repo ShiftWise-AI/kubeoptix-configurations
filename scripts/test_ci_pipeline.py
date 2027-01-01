@@ -46,6 +46,10 @@ class PipelineTests(unittest.TestCase):
             )
         self.assertIn("Scan exact release image", release_job)
         self.assertIn("steps.published.outputs.current == 'true'", release_job)
+        operator_checkout = release_job.split(
+            "- name: Check out Operator develop for the grouped update PR", 1,
+        )[1].split("- name: Set up Go for Operator validation", 1)[0]
+        self.assertIn("fetch-depth: 0", operator_checkout)
 
     def test_workflow_contract_and_queue_configuration(self):
         root = Path(__file__).resolve().parents[1]
