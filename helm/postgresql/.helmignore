@@ -1,9 +1,0 @@
-.git/
-.gitignore
-.dockerignore
-.idea/
-.vscode/
-*.swp
-*.tmp
-*.log
-target/

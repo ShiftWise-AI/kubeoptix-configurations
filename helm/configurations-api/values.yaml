@@ -6,7 +6,7 @@ statefulSet:
 image:
   repository: quay.io/parraes/kubeoptix-configurations
   tag: 1.0.0
-  pullPolicy: IfNotPresent
+  pullPolicy: Always
 
 imagePullSecrets: []
 nameOverride: kubeoptix-configurations
@@ -24,8 +24,9 @@ service:
 
 containerPort: 8000
 
-database:
-  secretName: kubeoptix-db
+storage:
+  existingClaim: harvester-app-data
+  settingsKeySecret: kubeoptix-configurations-storage-key
 
 env: []
 

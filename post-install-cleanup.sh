@@ -18,9 +18,9 @@ else
   exit 1
 fi
 
-echo "Removing post-install secrets and configmaps from namespace '${NAMESPACE}' with label '${CLEANUP_LABEL}'."
+echo "Removing post-install configmaps from namespace '${NAMESPACE}' with label '${CLEANUP_LABEL}'."
 
-"${KUBE_CLIENT}" delete secret,configmap \
+"${KUBE_CLIENT}" delete configmap \
   --namespace "${NAMESPACE}" \
   --selector "${CLEANUP_LABEL}" \
   --ignore-not-found
@@ -79,19 +79,6 @@ if [[ "${KUBE_CLIENT}" == "oc" ]]; then
   cleanup_builds
 fi
 
-cleanup_resources secret
 cleanup_resources configmap
-
-# The service account controller recreates dockercfg secrets with a new suffix,
-# so report any that came back instead of looping forever.
-RECREATED_SECRETS="$("${KUBE_CLIENT}" get secret \
-  --namespace "${NAMESPACE}" \
-  --output 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
-  | grep -E "${CLEANUP_REGEX}" | grep -vE "${PROTECTED_REGEX}" || true)"
-
-if [[ -n "${RECREATED_SECRETS}" ]]; then
-  echo "WARNING: these secrets were recreated by OpenShift and cannot stay deleted while their ServiceAccount exists:"
-  echo "${RECREATED_SECRETS}"
-fi
 
 echo "Post-install cleanup completed."

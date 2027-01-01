@@ -1,0 +1,266 @@
+package com.shiftwise.ai.kubeoptix.settings;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+@ApplicationScoped
+public class LlmModelDiscoveryService {
+
+    @Inject
+    ObjectMapper objectMapper;
+
+    @Inject
+    @ConfigProperty(name = "kubeoptix.llm.openai.models-url", defaultValue = "https://api.openai.com/v1/models")
+    String openAiModelsUrl;
+
+    @Inject
+    @ConfigProperty(name = "kubeoptix.llm.gemini.models-url",
+            defaultValue = "https://generativelanguage.googleapis.com/v1beta/models")
+    String geminiModelsUrl;
+
+    @Inject
+    OpenAiModelsValidationService openAiModelsValidationService;
+
+    @Inject
+    AnthropicModelValidationService anthropicModelValidationService;
+
+    @Inject
+    XAiModelValidationService xAiModelValidationService;
+
+    private final HttpClient geminiHttpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+    Duration geminiDiscoveryBudget = Duration.ofSeconds(90);
+    Duration geminiCatalogTimeout = Duration.ofSeconds(15);
+
+    public record DiscoveryResult(List<String> models, int inconclusive) {}
+
+    public DiscoveryResult discover(LlmProvider provider, String credential) {
+        return discover(provider, credential, null);
+    }
+
+    public DiscoveryResult discover(LlmProvider provider, String credential, String baseUrl) {
+        if (provider == null) {
+            throw new LlmModelDiscoveryException(400, "provider must be provided");
+        }
+        if (provider == LlmProvider.LEGACY) {
+            throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
+        }
+        if (credential == null || credential.isBlank()) {
+            throw new LlmModelDiscoveryException(400, "credential must be provided or configured");
+        }
+        if (provider == LlmProvider.GEMINI) {
+            return discoverGemini(credential);
+        }
+        if (provider == LlmProvider.XAI) {
+            return xAiModelValidationService.discover(credential, baseUrl);
+        }
+        if (provider == LlmProvider.OPENAI) {
+            return openAiModelsValidationService.discover(
+                    OpenAiModelsValidationService.endpoint(baseUrl, openAiModelsUrl, "/models"), credential);
+        }
+        if (provider == LlmProvider.ANTHROPIC) {
+            return anthropicModelValidationService.discover(credential);
+        }
+        switch (provider) {
+            case AZURE_OPENAI -> throw new LlmModelDiscoveryException(400,
+                    "Azure OpenAI model discovery is unavailable; configure the deployment name manually.");
+            case CURSOR -> throw new LlmModelDiscoveryException(400,
+                    "Cursor model discovery is unavailable; configure the Cursor model manually. "
+                            + "The existing Cursor integration is not assumed to be an OpenAI-compatible API.");
+            default -> throw new LlmModelDiscoveryException(400, "Unknown LLM provider");
+        }
+    }
+
+    private DiscoveryResult discoverGemini(String credential) {
+        long start = System.nanoTime();
+        Set<String> models = new LinkedHashSet<>();
+        Set<String> tokens = new LinkedHashSet<>();
+        String pageToken = null;
+        try {
+            while (true) {
+                long remaining = geminiDiscoveryBudget.toNanos() - (System.nanoTime() - start);
+                if (remaining <= 0) {
+                    throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+                }
+                String url = GeminiModelValidationService.modelsUrl(geminiModelsUrl) + "?pageSize=1000";
+                if (pageToken != null) {
+                    url += separator(url) + "pageToken=" + URLEncoder.encode(pageToken, StandardCharsets.UTF_8);
+                }
+                long pageStart = System.nanoTime();
+                long pageBudget = Math.min(remaining, geminiCatalogTimeout.toNanos());
+                if (!GeminiModelValidationService.REQUEST_SLOTS.tryAcquire(pageBudget, TimeUnit.NANOSECONDS)) {
+                    throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out waiting for capacity.");
+                }
+                HttpResponse<String> response;
+                try {
+                    long pageRemaining = pageBudget - (System.nanoTime() - pageStart);
+                    if (pageRemaining <= 0) {
+                        throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+                    }
+                    HttpRequest request = HttpRequest.newBuilder()
+                            .uri(URI.create(url))
+                            .timeout(Duration.ofNanos(pageRemaining))
+                            .header("x-goog-api-key", credential)
+                            .GET().build();
+                    response = geminiHttpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                } finally {
+                    GeminiModelValidationService.REQUEST_SLOTS.release();
+                }
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    throw GeminiModelValidationService.providerFailure(response.statusCode(), "model discovery",
+                            response.body(), objectMapper, credential);
+                }
+                JsonNode root = objectMapper.readTree(response.body());
+                if (root == null || !root.isObject() || !root.path("models").isArray()
+                        || root.has("nextPageToken") && !root.get("nextPageToken").isTextual()) {
+                    throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                }
+                for (JsonNode item : root.path("models")) {
+                    if (!item.isObject() || !item.path("name").isTextual()
+                            || item.path("name").asText().isBlank()
+                            || item.has("supportedGenerationMethods")
+                            && !item.path("supportedGenerationMethods").isArray()) {
+                        throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                    }
+                    String name = item.path("name").asText();
+                    String modelId = name.startsWith("models/") ? name.substring("models/".length()) : name;
+                    if (modelId.length() > 160 || !modelId.matches("[A-Za-z0-9._-]+")) {
+                        throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                    }
+                    for (JsonNode method : item.path("supportedGenerationMethods")) {
+                        if (!method.isTextual()) {
+                            throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+                        }
+                    }
+                }
+                models.addAll(parseModels(response.body(), LlmProvider.GEMINI));
+                pageToken = root.path("nextPageToken").asText("");
+                if (pageToken.isEmpty()) {
+                    return new DiscoveryResult(new ArrayList<>(models), 0);
+                }
+                if (!tokens.add(pageToken)) {
+                    throw new LlmModelDiscoveryException(502, "Gemini returned an invalid pagination token.");
+                }
+            }
+        } catch (IllegalArgumentException exception) {
+            throw new LlmModelDiscoveryException(400, "Invalid Gemini credential or service configuration.");
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new LlmModelDiscoveryException(502, "Gemini model discovery was interrupted.");
+        } catch (HttpTimeoutException exception) {
+            throw new LlmModelDiscoveryException(504, "Gemini model discovery timed out.");
+        } catch (JsonProcessingException exception) {
+            throw new LlmModelDiscoveryException(502, "Gemini returned an invalid model response.");
+        } catch (IOException exception) {
+            throw new LlmModelDiscoveryException(503, "Gemini model discovery service is unavailable.");
+        }
+    }
+
+    private String separator(String url) {
+        return url.contains("?") ? "&" : "?";
+    }
+
+    List<String> parseModels(String body, LlmProvider provider) throws IOException {
+        JsonNode root = objectMapper.readTree(body);
+        if (root == null || root.isNull()) {
+            throw new IOException("Invalid model response");
+        }
+
+        Set<String> models = new LinkedHashSet<>();
+        JsonNode array = root.isArray() ? root
+                : root.has("data") ? root.get("data")
+                : root.has("models") ? root.get("models")
+                : null;
+        if (array == null || !array.isArray()) {
+            throw new IOException("Invalid model response");
+        }
+
+        for (JsonNode item : array) {
+            String model;
+            if (item.isTextual()) {
+                model = item.asText();
+            } else if (provider == LlmProvider.GEMINI && item.has("name")) {
+                model = item.get("name").asText();
+                if (model.startsWith("models/")) {
+                    model = model.substring("models/".length());
+                }
+            } else if (item.has("id")) {
+                model = item.get("id").asText();
+            } else if (item.has("name")) {
+                model = item.get("name").asText();
+            } else {
+                model = null;
+            }
+            if (model != null && !model.isBlank()) {
+                String normalized = model.trim();
+                if (provider != LlmProvider.GEMINI || supportsGeminiAnalyzer(item, normalized)) {
+                    models.add(normalized);
+                }
+            }
+        }
+        return new ArrayList<>(models);
+    }
+
+    private boolean supportsGeminiAnalyzer(JsonNode item, String model) {
+        String normalized = model.toLowerCase(Locale.ROOT);
+        if (List.of("embedding", "aqa", "imagen", "veo", "tts", "audio", "whisper", "robotics")
+                .stream().anyMatch(normalized::contains)) {
+            return false;
+        }
+
+        JsonNode methods = item.path("supportedGenerationMethods");
+        if (!methods.isArray()) {
+            return false;
+        }
+        boolean supportsGeneration = false;
+        for (JsonNode method : methods) {
+            if ("generateContent".equals(method.asText())) {
+                supportsGeneration = true;
+                break;
+            }
+        }
+        if (!supportsGeneration) {
+            return false;
+        }
+
+        if (item.path("deprecated").asBoolean(false) || item.path("isDeprecated").asBoolean(false)
+                || item.path("available").isBoolean() && !item.path("available").asBoolean()
+                || item.path("isAvailable").isBoolean() && !item.path("isAvailable").asBoolean()) {
+            return false;
+        }
+        for (String field : List.of("status", "state", "availability", "lifecycle")) {
+            String metadata = item.path(field).asText("").toLowerCase(Locale.ROOT).replace('_', ' ');
+            if (metadata.matches(".*\\b(deprecated|discontinued|legacy|unavailable|retired|decommissioned)\\b.*")
+                    || metadata.contains("no longer available")) {
+                return false;
+            }
+        }
+        String description = item.path("description").asText("").toLowerCase(Locale.ROOT);
+        if (description.matches("(?s).*\\b(?:this |the )?(?:model|version) (?:is |has been )"
+                + "(?:deprecated|discontinued|unavailable|retired|decommissioned|no longer available)\\b.*")) {
+            return false;
+        }
+        return true;
+    }
+}

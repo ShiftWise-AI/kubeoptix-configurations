@@ -20,26 +20,6 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    services:
-      postgres:
-        image: postgres:17.11
-        env:
-          POSTGRES_DB: kubeoptix_ci
-          POSTGRES_USER: kubeoptix_ci
-          POSTGRES_PASSWORD: ci-only-ephemeral
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U kubeoptix_ci -d kubeoptix_ci"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      POSTGRESQL_HOST: localhost
-      POSTGRESQL_PORT: '5432'
-      POSTGRESQL_DATABASE: kubeoptix_ci
-      POSTGRESQL_USER: kubeoptix_ci
-      POSTGRESQL_PASSWORD: ci-only-ephemeral
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -121,28 +101,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: read
-    services:
-      postgres:
-        image: postgres:17.11
-        env:
-          POSTGRES_DB: kubeoptix_ci
-          POSTGRES_USER: kubeoptix_ci
-          POSTGRES_PASSWORD: ci-only-ephemeral
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U kubeoptix_ci -d kubeoptix_ci"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       IMAGE: quay.io/parraes/kubeoptix-configurations
       GH_TOKEN: ${{ github.token }}
-      POSTGRESQL_HOST: localhost
-      POSTGRESQL_PORT: '5432'
-      POSTGRESQL_DATABASE: kubeoptix_ci
-      POSTGRESQL_USER: kubeoptix_ci
-      POSTGRESQL_PASSWORD: ci-only-ephemeral
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

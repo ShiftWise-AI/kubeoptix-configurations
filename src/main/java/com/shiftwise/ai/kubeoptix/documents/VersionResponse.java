@@ -3,6 +3,9 @@ package com.shiftwise.ai.kubeoptix.documents;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
+@RegisterForReflection
 public record VersionResponse(UUID id, String versionNumber, String description, String markdownContent,
     String documentName, LocalDateTime createdAt) {
 
